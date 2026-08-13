@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "noxflow"
+version = "0.6.0"
+description = "Aplicativo desktop local NoxFlow V1"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "alembic==1.18.5",
+  "PySide6==6.11.1",
+  "SQLAlchemy==2.0.51",
+  "yt-dlp==2026.7.4",
+]
+
+[project.optional-dependencies]
+dev = [
+  "mypy==2.3.0",
+  "pytest==9.1.1",
+  "pytest-qt==4.5.0",
+  "ruff==0.16.2",
+]
+
+[project.scripts]
+noxflow = "noxflow.bootstrap.gui:main"
+noxflow-diagnose = "noxflow.bootstrap.diagnostic_cli:main"
+noxflow-migrate = "noxflow.bootstrap.migrate_cli:main"
+noxflow-probe = "noxflow_probe.cli:main"
+
+[project.gui-scripts]
+noxflow-gui = "noxflow.bootstrap.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+noxflow = ["py.typed", "adapters/database/migrations/script.py.mako"]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not network'"
+testpaths = ["tests"]
+markers = ["network: testes opcionais que acessam servicos externos"]
+qt_api = "pyside6"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]

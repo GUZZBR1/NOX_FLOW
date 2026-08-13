@@ -1,0 +1,10 @@
+# Copie para real-cases.toml (ignorado pelo Git) e use apenas conteudo publico autorizado.
+video_muxed = "https://www.youtube.com/watch?v=VIDEO_ID"
+video_separate_tracks = "https://www.youtube.com/watch?v=VIDEO_ID"
+video_no_subtitles = "https://www.youtube.com/watch?v=VIDEO_ID"
+mp3_source = "https://www.youtube.com/watch?v=VIDEO_ID"
+resume_source = "https://www.youtube.com/watch?v=VIDEO_ID"
+playlist_small = "https://www.youtube.com/playlist?list=PLAYLIST_ID"
+channel = "https://www.youtube.com/@HANDLE/videos"
+manual_subtitles = "https://www.youtube.com/watch?v=VIDEO_ID"
+automatic_subtitles = "https://www.youtube.com/watch?v=VIDEO_ID"

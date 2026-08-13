@@ -1,0 +1,436 @@
+from __future__ import annotations
+
+from concurrent.futures import Future
+from datetime import UTC, date, datetime
+from pathlib import Path
+from threading import Event
+from typing import cast
+
+import pytest
+
+from noxflow.adapters.database.gateway import SqliteDatabaseGateway
+from noxflow.application.media import MediaResult, MediaResultState, MediaService
+from noxflow.application.queue_artifacts import ArtifactQueueExecutor
+from noxflow.application.queue_execution import (
+    CancellationSignal,
+    ExecutionContext,
+    ExecutionOutcomeKind,
+)
+from noxflow.application.queue_recovery import RecoveryInspection
+from noxflow.application.queue_scheduler import SchedulerSnapshot
+from noxflow.application.queue_service import QueueService
+from noxflow.application.transcripts import BatchTranscriptPolicy, TranscriptService
+from noxflow.domain.media import (
+    MediaMetadata,
+    MP3Bitrate,
+    MP3Profile,
+    VideoOutputPlan,
+    VideoProfile,
+    VideoProfileRequest,
+)
+from noxflow.domain.queue import (
+    ArtifactKind,
+    ArtifactTask,
+    ArtifactTaskId,
+    ArtifactTaskState,
+    JobId,
+    PlanSnapshot,
+    RecoveryAction,
+)
+from noxflow.domain.source import SourceItem
+from noxflow.domain.transcript import SubtitleTrack, TrackType, TranscriptFormat
+from noxflow.ports.media_storage import MediaArtifactType
+from noxflow.ports.queue import ArtifactTaskRecord
+
+
+class StubScheduler:
+    def __init__(self) -> None:
+        self.wakes = 0
+        self.paused = False
+        self.recovery_complete = False
+        self.started = False
+        self.closed = False
+
+    def wake(self) -> None:
+        self.wakes += 1
+
+    def mark_recovery_complete(self) -> None:
+        self.recovery_complete = True
+
+    def start(self) -> None:
+        assert self.recovery_complete
+        self.started = True
+
+    def shutdown(self, *, timeout_seconds: float) -> bool:
+        assert timeout_seconds == 8.0
+        self.closed = True
+        return True
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
+
+    def snapshot(self) -> SchedulerSnapshot:
+        return SchedulerSnapshot(
+            self.started,
+            self.paused,
+            self.closed,
+            self.recovery_complete,
+            2,
+            0,
+            0,
+        )
+
+
+class FakeRecovery:
+    def __init__(self, inspection: RecoveryInspection | None = None) -> None:
+        self.inspection = inspection or RecoveryInspection()
+        self.prepared = 0
+        self.discarded: list[ArtifactTaskId] = []
+
+    def prepare_recovery(self) -> None:
+        self.prepared += 1
+
+    def inspect(self, task: ArtifactTask) -> RecoveryInspection:
+        return self.inspection
+
+    def discard_staging(self, record: ArtifactTaskRecord) -> None:
+        self.discarded.append(record.task.id)
+
+
+def service(
+    tmp_path: Path, *, recovery: FakeRecovery | None = None
+) -> tuple[SqliteDatabaseGateway, StubScheduler, QueueService]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    gateway = SqliteDatabaseGateway(tmp_path / "queue.sqlite3")
+    gateway.migrate()
+    scheduler = StubScheduler()
+    value = QueueService(
+        gateway,
+        scheduler,  # type: ignore[arg-type]
+        resolve_video_plan=lambda _video_id, _request: (plan(), ()),
+        recovery=recovery,
+    )
+    return gateway, scheduler, value
+
+
+def metadata() -> MediaMetadata:
+    return MediaMetadata(
+        "abcdefghijk",
+        "Título 😀",
+        "Canal",
+        date(2026, 8, 12),
+        "https://example.invalid/watch?v=abcdefghijk",
+        42.5,
+        "https://example.invalid/thumb.jpg",
+    )
+
+
+def plan(*, transcode: bool = False) -> VideoOutputPlan:
+    return VideoOutputPlan(
+        VideoProfile.RESOLUTION,
+        1080,
+        "137",
+        "140",
+        "mp4",
+        True,
+        False,
+        transcode,
+        123_456,
+        True,
+        ("aviso",),
+    )
+
+
+def track() -> SubtitleTrack:
+    return SubtitleTrack(
+        "abcdefghijk",
+        "pt-BR",
+        "Português (Brasil)",
+        TrackType.MANUAL,
+        "vtt",
+        "https://example.invalid/subtitle",
+    )
+
+
+def test_enqueue_media_serializes_exact_snapshot_resources_and_identities(tmp_path: Path) -> None:
+    gateway, scheduler, queue = service(tmp_path)
+    try:
+        job_id = queue.enqueue_media(
+            metadata(),
+            video_plan=plan(transcode=True),
+            mp3_profile=MP3Profile(MP3Bitrate.KBPS_256, True, False),
+            transcode_confirmed=True,
+        )
+        records = gateway.list_tasks(job_id=job_id)
+        assert [record.task.artifact_kind for record in records] == [
+            ArtifactKind.VIDEO,
+            ArtifactKind.AUDIO,
+        ]
+        assert records[0].task.resource_class.value == "ffmpeg_heavy"
+        assert records[1].task.resource_class.value == "ffmpeg_light"
+        video_payload = records[0].task.plan.payload()
+        audio_payload = records[1].task.plan.payload()
+        assert video_payload["metadata"] == {
+            "channel": "Canal",
+            "duration_seconds": 42.5,
+            "source_url": "https://example.invalid/watch?v=abcdefghijk",
+            "thumbnail_url": "https://example.invalid/thumb.jpg",
+            "title": "Título 😀",
+            "upload_date": "2026-08-12",
+            "video_id": "abcdefghijk",
+        }
+        assert video_payload["plan"]["profile"] == "resolution"
+        assert video_payload["transcode_confirmed"] is True
+        assert audio_payload["profile"] == {
+            "bitrate": 256,
+            "embed_metadata": True,
+            "embed_thumbnail": False,
+        }
+        assert records[0].artifact_identity == "abcdefghijk:video:resolution:1080:mp4"
+        assert records[1].artifact_identity == "abcdefghijk:audio:mp3:256"
+        assert scheduler.wakes == 1
+    finally:
+        queue.close()
+        gateway.close()
+
+
+def test_enqueue_rejects_empty_or_ambiguous_plan_without_persisting(tmp_path: Path) -> None:
+    gateway, _scheduler, queue = service(tmp_path)
+    try:
+        with pytest.raises(ValueError, match="select"):
+            queue.enqueue_media(metadata())
+        with pytest.raises(ValueError, match="exact plan"):
+            queue.enqueue_media(
+                metadata(),
+                video_plan=plan(),
+                video_request=VideoProfileRequest(VideoProfile.RESOLUTION, 720),
+            )
+        assert gateway.list_jobs() == ()
+    finally:
+        queue.close()
+        gateway.close()
+
+
+def test_transcript_single_and_batch_snapshots_preserve_user_choice(tmp_path: Path) -> None:
+    gateway, scheduler, queue = service(tmp_path)
+    try:
+        single = queue.enqueue_transcript(
+            "abcdefghijk", "Título", track(), TranscriptFormat.MARKDOWN
+        )
+        items = (
+            SourceItem("bbbbbbbbbbb", "B", position=1),
+            SourceItem("ccccccccccc", "C", position=2),
+        )
+        batch = cast(
+            Future[tuple[JobId, ...]],
+            queue.enqueue_transcript_batch(
+                items,
+                BatchTranscriptPolicy(
+                    TranscriptFormat.SRT,
+                    "en",
+                    TrackType.AUTOMATIC,
+                    False,
+                ),
+            ),
+        )
+        job_ids = batch.result(timeout=2)
+        single_payload = gateway.list_tasks(job_id=single)[0].task.plan.payload()
+        assert single_payload["format"] == "markdown"
+        assert single_payload["track"]["track_type"] == "manual"
+        assert len(job_ids) == 2
+        for job_id in job_ids:
+            payload = gateway.list_tasks(job_id=job_id)[0].task.plan.payload()
+            assert payload["policy"] == {
+                "allow_same_language_type_fallback": False,
+                "format": "srt",
+                "language_code": "en",
+                "preferred_track_type": "automatic",
+            }
+        assert scheduler.wakes == 3
+    finally:
+        queue.close()
+        gateway.close()
+
+
+def test_media_batch_creates_persistent_jobs_without_executing_artifacts(tmp_path: Path) -> None:
+    gateway, scheduler, queue = service(tmp_path)
+    try:
+        items = tuple(SourceItem(f"video{i:06d}", f"Vídeo {i}", position=i) for i in range(20))
+        pending = cast(
+            Future[tuple[JobId, ...]],
+            queue.enqueue_media_batch(
+                items,
+                video_request=VideoProfileRequest(VideoProfile.COMPATIBILITY_MAX),
+                mp3_profile=None,
+            ),
+        )
+        jobs = pending.result(timeout=2)
+        assert len(jobs) == 20
+        assert len(gateway.list_jobs(limit=100)) == 20
+        assert all(record.task.attempt_count == 0 for record in gateway.list_tasks(limit=100))
+        assert scheduler.wakes == 20
+    finally:
+        queue.close()
+        gateway.close()
+
+
+def test_startup_recovery_gate_runs_before_scheduler_and_close_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    gateway, scheduler, queue = service(tmp_path)
+    try:
+        assert queue.recover_startup() == 0
+        assert scheduler.recovery_complete and scheduler.started
+        queue.close()
+        queue.close()
+        assert scheduler.closed
+    finally:
+        gateway.close()
+
+
+def test_startup_reconciles_interrupted_final_before_opening_scheduler(tmp_path: Path) -> None:
+    recovery = FakeRecovery()
+    gateway, scheduler, queue = service(tmp_path, recovery=recovery)
+    try:
+        job_id = queue.enqueue_media(metadata(), video_plan=plan())
+        task_record = gateway.list_tasks(job_id=job_id)[0]
+        claim = gateway.claim_next_task(now=datetime(2026, 8, 12, tzinfo=UTC), worker_id="crashed")
+        assert claim is not None
+        recovery.inspection = RecoveryInspection(True, Path("Vídeos/final.mp4"), detail="íntegro")
+        interrupted = queue.recover_startup()
+        assert interrupted >= 1
+        reconciled = gateway.get_task(task_record.task.id)
+        assert reconciled is not None
+        assert reconciled.task.state is ArtifactTaskState.COMPLETED
+        assert reconciled.relative_path == "Vídeos/final.mp4"
+        assert recovery.prepared == 1
+        assert scheduler.started
+    finally:
+        queue.close()
+        gateway.close()
+
+
+def test_incomplete_recovery_requires_explicit_restart_and_discards_only_its_staging(
+    tmp_path: Path,
+) -> None:
+    recovery = FakeRecovery(RecoveryInspection(detail="partial não é final"))
+    gateway, _scheduler, queue = service(tmp_path, recovery=recovery)
+    completed = Event()
+    failures: list[str] = []
+    try:
+        job_id = queue.enqueue_media(metadata(), video_plan=plan())
+        item = gateway.list_tasks(job_id=job_id)[0]
+        assert (
+            gateway.claim_next_task(now=datetime(2026, 8, 12, tzinfo=UTC), worker_id="crashed")
+            is not None
+        )
+        queue.recover_startup()
+        queue.resolve_recovery(
+            item.task.id.value,
+            RecoveryAction.RESTART,
+            generation=1,
+            completed=lambda _generation, _message: completed.set(),
+            failed=lambda _generation, message: failures.append(message),
+        )
+        assert completed.wait(timeout=2)
+        assert failures == []
+        restarted = gateway.get_task(item.task.id)
+        assert restarted is not None and restarted.task.state is ArtifactTaskState.READY
+        assert recovery.discarded == [item.task.id]
+    finally:
+        queue.close()
+        gateway.close()
+
+
+def test_closed_facade_rejects_async_query_without_creating_new_worker(tmp_path: Path) -> None:
+    gateway, _scheduler, queue = service(tmp_path)
+    failed = Event()
+    messages: list[str] = []
+
+    def rejected(generation: int, message: str) -> None:
+        messages.append(f"{generation}:{message}")
+        failed.set()
+
+    queue.close()
+    queue.request_page(
+        offset=0,
+        limit=10,
+        generation=7,
+        completed=lambda _page: pytest.fail("closed facade completed a query"),
+        failed=rejected,
+    )
+    assert failed.wait(timeout=1)
+    assert messages == ["7:A fila já foi encerrada."]
+    gateway.close()
+
+
+class FakeMediaService:
+    def __init__(self, result: MediaResult) -> None:
+        self.result = result
+        self.cancelled = False
+
+    def prepare(self) -> None:
+        return
+
+    def discover_formats(self, video_id: str) -> tuple[object, ...]:
+        assert video_id == "abcdefghijk"
+        return ()
+
+    def generate_video(self, *args: object, **kwargs: object) -> MediaResult:
+        return self.result
+
+    def generate_mp3(self, *args: object, **kwargs: object) -> MediaResult:
+        return self.result
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+def execution_context() -> ExecutionContext:
+    return ExecutionContext(1, "token", CancellationSignal(), lambda _progress: None)
+
+
+def test_artifact_executor_round_trips_persisted_video_plan(tmp_path: Path) -> None:
+    gateway = SqliteDatabaseGateway(tmp_path / "executor.sqlite3")
+    gateway.migrate()
+    output = MediaResult(
+        metadata(), MediaArtifactType.VIDEO, MediaResultState.COMPLETED, Path("Vídeos/final.mp4")
+    )
+    fake = FakeMediaService(output)
+    executor = ArtifactQueueExecutor(
+        lambda: cast(MediaService, fake),
+        lambda: cast(TranscriptService, fake),
+    )
+    queue_gateway, _scheduler, queue = service(tmp_path / "service")
+    try:
+        job_id = queue.enqueue_media(metadata(), video_plan=plan(), transcode_confirmed=False)
+        persisted = queue_gateway.list_tasks(job_id=job_id)[0].task
+        outcome = executor.execute(persisted, execution_context())
+        assert outcome.kind is ExecutionOutcomeKind.COMPLETED
+        assert outcome.relative_path == "Vídeos/final.mp4"
+    finally:
+        queue.close()
+        queue_gateway.close()
+        gateway.close()
+
+
+def test_artifact_executor_rejects_malformed_persisted_plan_without_tools(tmp_path: Path) -> None:
+    gateway = SqliteDatabaseGateway(tmp_path / "invalid-executor.sqlite3")
+    gateway.migrate()
+    task = ArtifactTask(
+        ArtifactTaskId("invalid-task"),
+        JobId("invalid-job"),
+        PlanSnapshot.from_payload(ArtifactKind.VIDEO, {"metadata": {}}),
+    )
+    try:
+        outcome = ArtifactQueueExecutor(
+            lambda: cast(MediaService, object()),
+            lambda: cast(TranscriptService, object()),
+        ).execute(task, execution_context())
+        assert outcome.kind is ExecutionOutcomeKind.FAILED
+        assert outcome.failure is not None and outcome.failure.error_code == "invalid_plan"
+    finally:
+        gateway.close()
