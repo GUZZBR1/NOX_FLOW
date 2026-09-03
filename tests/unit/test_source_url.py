@@ -9,6 +9,7 @@ from noxflow.domain.source_url import (
     VideoUrlErrorCode,
     classify,
     parse,
+    resolve,
 )
 
 
@@ -16,9 +17,17 @@ from noxflow.domain.source_url import (
     ("raw", "kind"),
     [
         ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", SourceKind.VIDEO),
+        (
+            "https://www.youtube.com/watch?list=PLtest123abc&v=dQw4w9WgXcQ",
+            SourceKind.VIDEO,
+        ),
         ("https://youtu.be/dQw4w9WgXcQ", SourceKind.VIDEO),
+        ("https://youtu.be/dQw4w9WgXcQ?list=PLtest123abc", SourceKind.VIDEO),
         ("https://m.youtube.com/watch?v=dQw4w9WgXcQ", SourceKind.VIDEO),
         ("https://www.youtube.com/shorts/dQw4w9WgXcQ", SourceKind.VIDEO),
+        ("https://www.youtube.com/embed/dQw4w9WgXcQ", SourceKind.VIDEO),
+        ("https://www.youtube.com/live/dQw4w9WgXcQ", SourceKind.VIDEO),
+        ("https://www.youtube.com/watch?list=PLtest123abc", SourceKind.PLAYLIST),
         ("https://www.youtube.com/playlist?list=PLtest123abc", SourceKind.PLAYLIST),
         ("https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv", SourceKind.CHANNEL),
         ("https://www.youtube.com/@some_handle", SourceKind.CHANNEL),
@@ -38,6 +47,10 @@ def test_classify_returns_correct_kind(raw: str, kind: SourceKind) -> None:
         "https://user:pass@youtube.com/watch?v=dQw4w9WgXcQ",
         "https://youtube.com:444/watch?v=dQw4w9WgXcQ",
         "https://youtube.com/results?search_query=x",
+        "https://youtube.com/watch?v=dQw4w9WgXcQ&v=abcdefghijk",
+        "https://youtube.com/watch?v=dQw4w9WgXcQ&list=PLone&list=PLtwo",
+        "https://youtube.com/playlist?list=PLone&list=PLtwo",
+        "https://youtube.com/playlist?list=PLone&list=",
     ],
 )
 def test_classify_rejects_unsupported_or_invalid(raw: str) -> None:
@@ -56,6 +69,21 @@ def test_parse_returns_playlist_ref() -> None:
     assert ref.kind is SourceKind.PLAYLIST
     assert ref.external_id == "PLabc123def456"
     assert ref.canonical_url == "https://www.youtube.com/playlist?list=PLabc123def456"
+
+
+def test_resolve_video_preserves_playlist_context_without_changing_primary_route() -> None:
+    result = resolve("  youtube.com/watch?list=PLabc123def456&v=dQw4w9WgXcQ  ")
+
+    assert result.kind is SourceKind.VIDEO
+    assert result.source.canonical_url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert result.playlist_context is not None
+    assert result.playlist_context.external_id == "PLabc123def456"
+    assert result.playlist_context.canonical_url == (
+        "https://www.youtube.com/playlist?list=PLabc123def456"
+    )
+
+    short_result = resolve("https://youtu.be/dQw4w9WgXcQ?list=PLabc123def456")
+    assert short_result.playlist_context == result.playlist_context
 
 
 def test_parse_returns_channel_ref() -> None:

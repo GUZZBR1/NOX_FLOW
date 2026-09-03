@@ -27,6 +27,7 @@ from noxflow.domain.video import (
     VideoUrl,
     VideoUrlError,
 )
+from noxflow.presentation.theme import icon as themed_icon
 
 _LOG = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ class _VideoAnalysisWorker(QObject):
 class VideoAnalysisPanel(QWidget):
     state_changed = Signal(object)
     analysis_completed = Signal(object)
+    entry_activated = Signal()
     shutdown_completed = Signal()
 
     def __init__(
@@ -84,6 +86,7 @@ class VideoAnalysisPanel(QWidget):
         self._operation = operation
         self._cancel = cancel or (lambda: None)
         self._prepare = prepare or (lambda: None)
+        self._flow_dispatch: Callable[[str], bool] | None = None
         self.state = VideoAnalysisState.IDLE
         self._thread: QThread | None = None
         self._worker: _VideoAnalysisWorker | None = None
@@ -97,12 +100,17 @@ class VideoAnalysisPanel(QWidget):
         self.analyze_button = QPushButton("Analisar")
         self.analyze_button.setObjectName("analyzeVideo")
         self.analyze_button.setAccessibleName("Analisar vídeo")
+        self.analyze_button.setProperty("primary", True)
+        self.analyze_button.setIcon(themed_icon("ri.search-line", on_accent=True))
         self.cancel_button = QPushButton("Cancelar")
         self.cancel_button.setObjectName("cancelAnalysis")
         self.cancel_button.setAccessibleName("Cancelar análise do vídeo")
+        self.cancel_button.setProperty("danger", True)
+        self.cancel_button.setIcon(themed_icon("ri.close-line", on_danger=True))
         self.clear_button = QPushButton("Nova análise")
         self.clear_button.setObjectName("clearAnalysis")
         self.clear_button.setAccessibleName("Iniciar nova análise")
+        self.clear_button.setIcon(themed_icon("ri.refresh-line"))
         self.status_label = QLabel("Informe a URL de um vídeo individual.")
         self.status_label.setObjectName("analysisStatus")
         self.status_label.setWordWrap(True)
@@ -133,10 +141,22 @@ class VideoAnalysisPanel(QWidget):
         self.cancel_button.clicked.connect(self.cancel_analysis)
         self.clear_button.clicked.connect(self.clear)
         self.url_input.returnPressed.connect(self.start_analysis)
+        self.url_input.textChanged.connect(self._notify_entry_activated)
         self._apply_state(VideoAnalysisState.IDLE)
+
+    @Slot(str)
+    def _notify_entry_activated(self, value: str) -> None:
+        if value:
+            self.entry_activated.emit()
 
     @Slot()
     def start_analysis(self) -> None:
+        if self._flow_dispatch is not None:
+            self._flow_dispatch(self.url_input.text())
+            return
+        self._start_analysis()
+
+    def _start_analysis(self) -> None:
         if self._is_running() or self._operation is None:
             if self._operation is None:
                 self._fail_validation("A análise de vídeo não está disponível.")
@@ -170,6 +190,19 @@ class VideoAnalysisPanel(QWidget):
         self._apply_state(VideoAnalysisState.ANALYZING)
         thread.start()
         self._apply_controls()
+
+    def analyze_url(self, url: str) -> bool:
+        if self.is_busy():
+            return False
+        self.url_input.setText(url)
+        self._start_analysis()
+        return self.state is VideoAnalysisState.ANALYZING
+
+    def set_flow_dispatch(self, dispatch: Callable[[str], bool]) -> None:
+        self._flow_dispatch = dispatch
+
+    def is_busy(self) -> bool:
+        return self._is_running()
 
     @Slot()
     def cancel_analysis(self) -> None:

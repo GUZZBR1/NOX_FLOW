@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import date
 
@@ -54,6 +55,7 @@ from noxflow.presentation.source_table_model import (
     SourceFilterState,
     SourceTableModel,
 )
+from noxflow.presentation.theme import icon as themed_icon
 
 _LOG = logging.getLogger(__name__)
 
@@ -126,6 +128,7 @@ class SourceAnalysisPanel(QWidget):
     """Top-level widget: URL input, table, filters, selection bar."""
 
     state_changed = Signal(object)
+    entry_activated = Signal()
     selection_summary_changed = Signal(int, int, int, int)  # visible, vis_sel, total_sel, analyzed
     shutdown_completed = Signal()
 
@@ -146,6 +149,7 @@ class SourceAnalysisPanel(QWidget):
         self._state: SourceAnalysisState = SourceAnalysisState.IDLE
         self._close_after_shutdown = False
         self._current_source: SourceRef | None = None
+        self._flow_dispatch: Callable[[str], bool] | None = None
 
         # ---------- model layer ----------
         self._table_model = SourceTableModel(selection, self)
@@ -163,12 +167,17 @@ class SourceAnalysisPanel(QWidget):
         self.analyze_button = QPushButton("Analisar")
         self.analyze_button.setObjectName("analyzeSource")
         self.analyze_button.setAccessibleName("Analisar playlist ou canal")
+        self.analyze_button.setProperty("primary", True)
+        self.analyze_button.setIcon(themed_icon("ri.search-line", on_accent=True))
         self.cancel_button = QPushButton("Cancelar")
         self.cancel_button.setObjectName("cancelSource")
         self.cancel_button.setAccessibleName("Cancelar análise da origem")
+        self.cancel_button.setProperty("danger", True)
+        self.cancel_button.setIcon(themed_icon("ri.close-line", on_danger=True))
         self.clear_button = QPushButton("Nova análise")
         self.clear_button.setObjectName("clearSource")
         self.clear_button.setAccessibleName("Iniciar nova análise de origem")
+        self.clear_button.setIcon(themed_icon("ri.refresh-line"))
         self.status_label = QLabel("Informe a URL de uma playlist ou canal.")
         self.status_label.setObjectName("sourceStatus")
         self.status_label.setWordWrap(True)
@@ -284,6 +293,7 @@ class SourceAnalysisPanel(QWidget):
         self.cancel_button.clicked.connect(self.cancel_analysis)
         self.clear_button.clicked.connect(self.clear)
         self.url_input.returnPressed.connect(self.start_analysis)
+        self.url_input.textChanged.connect(self._notify_entry_activated)
         self.title_filter.textChanged.connect(self._on_filter_changed)
         self.date_checkbox.toggled.connect(self._on_filter_changed)
         self.date_from.dateChanged.connect(self._on_filter_changed)
@@ -301,11 +311,22 @@ class SourceAnalysisPanel(QWidget):
         self._apply_state(SourceAnalysisState.IDLE)
         self._refresh_counts()
 
+    @Slot(str)
+    def _notify_entry_activated(self, value: str) -> None:
+        if value:
+            self.entry_activated.emit()
+
     # ------------------------------------------------------------------
     # Public API used by the window (main window)
     # ------------------------------------------------------------------
 
     def start_analysis(self) -> None:
+        if self._flow_dispatch is not None:
+            self._flow_dispatch(self.url_input.text())
+            return
+        self._start_analysis()
+
+    def _start_analysis(self) -> None:
         if self._is_running():
             return
         try:
@@ -346,6 +367,26 @@ class SourceAnalysisPanel(QWidget):
         self._apply_state(SourceAnalysisState.ANALYZING)
         thread.start()
         self._apply_controls()
+
+    def analyze_url(self, url: str) -> bool:
+        if self.is_busy():
+            return False
+        self.url_input.setText(url)
+        self._start_analysis()
+        return self._state in {
+            SourceAnalysisState.ANALYZING,
+            SourceAnalysisState.PARTIAL,
+        }
+
+    @property
+    def state(self) -> SourceAnalysisState:
+        return self._state
+
+    def is_busy(self) -> bool:
+        return self._is_running()
+
+    def set_flow_dispatch(self, dispatch: Callable[[str], bool]) -> None:
+        self._flow_dispatch = dispatch
 
     def cancel_analysis(self) -> None:
         if not self._is_running() or self._state is SourceAnalysisState.CANCELLING:

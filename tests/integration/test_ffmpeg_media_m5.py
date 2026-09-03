@@ -327,6 +327,7 @@ def test_mp3_thumbnail_on_is_confirmed_by_ffprobe(
         MediaExpectation(
             MediaKind.MP3,
             "mp3",
+            expected_duration_seconds=1,
             mp3_bitrate=MP3Bitrate.KBPS_192,
             metadata=metadata(),
             expect_thumbnail=True,
@@ -334,6 +335,8 @@ def test_mp3_thumbnail_on_is_confirmed_by_ffprobe(
     )
     assert result.thumbnail_embedded is True
     assert inspection.valid, inspection.failures
+    assert inspection.probe is not None
+    assert inspection.probe.duration_seconds >= 0.9
 
 
 def test_mp3_thumbnail_off_has_no_attached_picture(

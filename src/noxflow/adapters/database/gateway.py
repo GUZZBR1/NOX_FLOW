@@ -395,10 +395,19 @@ class TranscriptDatabaseTransaction:
         statement = statement.on_conflict_do_update(
             index_elements=[VideoRow.external_id],
             set_={
-                "title": statement.excluded.title,
-                "channel_external_id": statement.excluded.channel_external_id,
-                "duration_seconds": statement.excluded.duration_seconds,
-                "published_at": statement.excluded.published_at,
+                "title": func.coalesce(statement.excluded.title, VideoRow.title),
+                "channel_external_id": func.coalesce(
+                    statement.excluded.channel_external_id,
+                    VideoRow.channel_external_id,
+                ),
+                "duration_seconds": func.coalesce(
+                    statement.excluded.duration_seconds,
+                    VideoRow.duration_seconds,
+                ),
+                "published_at": func.coalesce(
+                    statement.excluded.published_at,
+                    VideoRow.published_at,
+                ),
                 "updated_at": text("strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
             },
         )
@@ -1101,12 +1110,20 @@ class QueueDatabaseTransaction:
             return None
         task = self.get_task(ArtifactTaskId(row))
         attempt_id = str(uuid4())
+        attempt_number = self._connection.execute(
+            select(func.coalesce(func.max(AttemptRow.attempt_number), 0) + 1).where(
+                AttemptRow.task_id == task.task.id.value
+            )
+        ).scalar_one()
         self._connection.execute(
             sqlite_insert(AttemptRow).values(
                 id=attempt_id,
                 job_id=task.task.job_id.value,
                 task_id=task.task.id.value,
-                attempt_number=task.task.attempt_count,
+                # attempts_started is the retry-cycle counter and is reset by a
+                # manual retry. History numbering remains monotonic so the
+                # preserved records cannot collide with the new cycle.
+                attempt_number=attempt_number,
                 status=AttemptState.RUNNING.value,
                 started_at=now,
                 worker_id=worker_id,

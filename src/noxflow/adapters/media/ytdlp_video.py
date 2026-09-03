@@ -5,12 +5,17 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import threading
 from contextlib import suppress
 from datetime import date
 from typing import Any, BinaryIO
 
+from noxflow.adapters.media.owned_subprocess import (
+    release_owned_process,
+    signal_owned_process_tree,
+    spawn_owned_process,
+)
+from noxflow.adapters.media.ytdlp_command import ytdlp_command
 from noxflow.domain.errors import ValidationError
 from noxflow.domain.sanitization import sanitize_technical_text
 from noxflow.domain.video import (
@@ -53,9 +58,7 @@ class YtDlpVideoAnalyzer:
 
     def extract(self, url: VideoUrl) -> VideoMetadata:
         args = [
-            sys.executable,
-            "-m",
-            "yt_dlp",
+            *ytdlp_command(),
             "--ignore-config",
             "--no-plugin-dirs",
             "--no-cache-dir",
@@ -69,14 +72,7 @@ class YtDlpVideoAnalyzer:
             url.normalized,
         ]
         try:
-            process = subprocess.Popen(
-                args,
-                shell=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=False,
-                start_new_session=True,
-            )
+            process = spawn_owned_process(args)
             with self._lock:
                 self._process = process
             if self._cancelled.is_set():
@@ -106,6 +102,8 @@ class YtDlpVideoAnalyzer:
         finally:
             with self._lock:
                 self._process = None
+            if "process" in locals():
+                release_owned_process(process)
         if self._cancelled.is_set():
             raise VideoAnalysisError(
                 VideoAnalysisErrorCode.CANCELLED,
@@ -202,13 +200,7 @@ def _drain(
 
 
 def _signal_process_tree(process: subprocess.Popen[bytes], sig: int) -> None:
-    pid = getattr(process, "pid", None)
-    if os.name == "posix" and isinstance(pid, int):
-        with suppress(ProcessLookupError):
-            _kill_process_group(pid, sig)
-        return
-    if process.poll() is None:
-        process.kill()
+    signal_owned_process_tree(process, sig)
 
 
 def _kill_process_group(pid: int, sig: int) -> None:

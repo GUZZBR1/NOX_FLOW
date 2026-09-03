@@ -7,6 +7,7 @@ from noxflow.domain.transcript import (
     TranscriptError,
     TranscriptErrorCode,
     choose_default_track,
+    choose_preferred_track,
     choose_track,
     discover_subtitle_tracks,
 )
@@ -91,6 +92,83 @@ def test_explicit_automatic_choice_is_preserved() -> None:
     )
     assert choose_track(tracks, stable_key=automatic.stable_key) is automatic
     assert choose_track(tracks, language_code="pt_br", track_type=TrackType.AUTOMATIC) is automatic
+
+
+def test_generic_portuguese_preference_uses_real_variant_and_prefers_brazil() -> None:
+    tracks = discover_subtitle_tracks(
+        VIDEO_ID,
+        {
+            "subtitles": {
+                "pt": [{"ext": "vtt", "url": "https://pt", "name": "Português"}],
+                "pt-PT": [{"ext": "vtt", "url": "https://pt-pt", "name": "Português"}],
+                "pt-BR": [
+                    {
+                        "ext": "vtt",
+                        "url": "https://pt-br",
+                        "name": "Portuguese (Brazil)",
+                    }
+                ],
+            }
+        },
+    )
+
+    chosen = choose_preferred_track(
+        tracks,
+        language_code="pt",
+        preferred_track_type=TrackType.MANUAL,
+        allow_same_language_type_fallback=True,
+    )
+
+    assert (chosen.language_code, chosen.language_name) == ("pt-BR", "Portuguese (Brazil)")
+
+
+def test_regional_portuguese_preference_can_fall_back_to_generic_pt() -> None:
+    tracks = discover_subtitle_tracks(
+        VIDEO_ID,
+        {"automatic_captions": {"pt": [{"ext": "vtt", "url": "https://pt"}]}},
+    )
+
+    chosen = choose_preferred_track(
+        tracks,
+        language_code="pt-BR",
+        preferred_track_type=TrackType.MANUAL,
+        allow_same_language_type_fallback=True,
+    )
+
+    assert chosen.language_code == "pt"
+    assert chosen.track_type is TrackType.AUTOMATIC
+
+
+@pytest.mark.parametrize("language", ["en", "en-US", "es"])
+def test_non_portuguese_preference_remains_exact(language: str) -> None:
+    tracks = discover_subtitle_tracks(
+        VIDEO_ID,
+        {
+            "subtitles": {
+                "en": [{"ext": "vtt", "url": "https://en"}],
+                "en-US": [{"ext": "vtt", "url": "https://en-us"}],
+                "es": [{"ext": "vtt", "url": "https://es"}],
+            }
+        },
+    )
+
+    chosen = choose_preferred_track(
+        tracks,
+        language_code=language,
+        preferred_track_type=TrackType.MANUAL,
+        allow_same_language_type_fallback=False,
+    )
+
+    assert chosen.language_code == language
+
+
+def test_explicit_choice_does_not_gain_portuguese_variant_fallback() -> None:
+    tracks = discover_subtitle_tracks(VIDEO_ID, _payload())
+
+    with pytest.raises(TranscriptError) as unavailable:
+        choose_track(tracks, language_code="pt", track_type=TrackType.MANUAL)
+
+    assert unavailable.value.code is TranscriptErrorCode.LANGUAGE_UNAVAILABLE
 
 
 def test_explicit_choice_never_falls_back() -> None:

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -26,6 +27,7 @@ from noxflow.config.models import AppConfig, LogLevel
 from noxflow.domain.errors import ConfigurationError
 from noxflow.domain.media import MP3Bitrate, VideoProfile
 from noxflow.domain.transcript import TrackType, TranscriptFormat
+from noxflow.presentation.theme import icon as themed_icon
 
 
 class _SettingsSaveWorker(QObject):
@@ -50,6 +52,7 @@ class _SettingsSaveWorker(QObject):
 
 class SettingsPage(QWidget):
     settings_saved = Signal(object)
+    shutdown_completed = Signal()
 
     def __init__(self, service: SettingsService, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -59,17 +62,17 @@ class SettingsPage(QWidget):
         self._thread: QThread | None = None
         self._worker: _SettingsSaveWorker | None = None
 
-        title = QLabel("Configurações")
-        title.setObjectName("pageTitle")
         description = QLabel(
             "Defaults agilizam o preenchimento, mas cada operação continua exibindo suas escolhas."
         )
         description.setWordWrap(True)
+        description.setProperty("role", "muted")
 
         self.destination_input = QLineEdit()
         self.destination_input.setObjectName("settingsDestination")
         self.destination_button = QPushButton("Escolher pasta…")
         self.destination_button.setObjectName("chooseSettingsDestination")
+        self.destination_button.setIcon(themed_icon("ri.folder-open-line"))
         destination_row = QHBoxLayout()
         destination_row.addWidget(self.destination_input, 1)
         destination_row.addWidget(self.destination_button)
@@ -121,28 +124,40 @@ class SettingsPage(QWidget):
         ):
             widget.setAccessibleName(name)
 
-        form = QFormLayout()
-        form.addRow("Pasta de destino", destination_row)
-        form.addRow("Downloads simultâneos", self.concurrency)
-        form.addRow("Qualidade de vídeo padrão", self.video_profile)
-        form.addRow("Qualidade MP3 padrão", self.audio_bitrate)
-        form.addRow("", self.embed_thumbnail)
-        form.addRow("Formato de legenda padrão", self.transcript_format)
-        form.addRow("Idioma de legenda preferido", self.subtitle_language)
-        form.addRow("Tipo de legenda preferido", self.subtitle_track_type)
-        form.addRow("", self.subtitle_fallback)
-        form.addRow("Nível de log", self.log_level)
+        downloads_form = _responsive_form()
+        downloads_form.addRow("Pasta de destino", destination_row)
+        downloads_form.addRow("Downloads simultâneos", self.concurrency)
+
+        media_form = _responsive_form()
+        media_form.addRow("Qualidade de vídeo padrão", self.video_profile)
+        media_form.addRow("Qualidade MP3 padrão", self.audio_bitrate)
+        media_form.addRow("", self.embed_thumbnail)
+
+        subtitles_form = _responsive_form()
+        subtitles_form.addRow("Formato de legenda padrão", self.transcript_format)
+        subtitles_form.addRow("Idioma de legenda preferido", self.subtitle_language)
+        subtitles_form.addRow("Tipo de legenda preferido", self.subtitle_track_type)
+        subtitles_form.addRow("", self.subtitle_fallback)
+
+        app_form = _responsive_form()
+        app_form.addRow("Nível de log", self.log_level)
 
         self.status_label = QLabel()
         self.status_label.setObjectName("settingsStatus")
         self.status_label.setWordWrap(True)
         self.save_button = QPushButton("Salvar configurações")
         self.save_button.setObjectName("saveSettings")
+        self.save_button.setProperty("primary", True)
+        self.save_button.setIcon(themed_icon("ri.save-3-line", on_accent=True))
 
         layout = QVBoxLayout(self)
-        layout.addWidget(title)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
         layout.addWidget(description)
-        layout.addLayout(form)
+        layout.addWidget(_settings_group("Downloads e fila", downloads_form))
+        layout.addWidget(_settings_group("Mídia", media_form))
+        layout.addWidget(_settings_group("Legendas", subtitles_form))
+        layout.addWidget(_settings_group("Aplicativo", app_form))
         layout.addWidget(self.status_label)
         layout.addWidget(self.save_button)
         layout.addStretch()
@@ -244,20 +259,37 @@ class SettingsPage(QWidget):
         self.save_button.setEnabled(True)
         if thread is not None:
             thread.deleteLater()
+        self.shutdown_completed.emit()
 
     def shutdown(self, timeout_ms: int = 6_000) -> bool:
+        del timeout_ms
         thread = self._thread
         if thread is None or not thread.isRunning():
             return True
         thread.requestInterruption()
         thread.quit()
-        return thread.wait(timeout_ms)
+        return False
 
 
 def _select(combo: QComboBox, value: object) -> None:
     index = combo.findData(value)
     if index >= 0:
         combo.setCurrentIndex(index)
+
+
+def _responsive_form() -> QFormLayout:
+    form = QFormLayout()
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+    form.setHorizontalSpacing(16)
+    form.setVerticalSpacing(8)
+    return form
+
+
+def _settings_group(title: str, form: QFormLayout) -> QGroupBox:
+    group = QGroupBox(title)
+    group.setLayout(form)
+    return group
 
 
 def _required[T: Enum](combo: QComboBox, expected: type[T]) -> T:

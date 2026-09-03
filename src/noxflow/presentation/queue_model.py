@@ -424,6 +424,22 @@ class RecoveryTableModel(QAbstractTableModel):
         self._rows: tuple[RecoveryRowSnapshot, ...] = ()
 
     def set_rows(self, rows: tuple[RecoveryRowSnapshot, ...]) -> None:
+        """Update rows without disturbing the view's selection when nothing changed.
+
+        A periodic poll re-delivers the same snapshot far more often than it
+        delivers a real change; a naive reset on every tick would clear the
+        table's selection roughly once a second, making it impractical to
+        select a recovery row and then click an action button.
+        """
+        if rows == self._rows:
+            return
+        if len(rows) == len(self._rows):
+            self._rows = rows
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(len(rows) - 1, len(RecoveryColumn) - 1),
+            )
+            return
         self.beginResetModel()
         self._rows = rows
         self.endResetModel()

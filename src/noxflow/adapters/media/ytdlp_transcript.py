@@ -6,7 +6,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -15,6 +14,12 @@ from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
 
+from noxflow.adapters.media.owned_subprocess import (
+    release_owned_process,
+    signal_owned_process_tree,
+    spawn_owned_process,
+)
+from noxflow.adapters.media.ytdlp_command import ytdlp_command
 from noxflow.domain.errors import ValidationError
 from noxflow.domain.sanitization import sanitize_technical_text
 from noxflow.domain.transcript import (
@@ -184,14 +189,7 @@ class YtDlpTranscriptSource:
         is_cancelled: Callable[[], bool] | None = None,
     ) -> bytes:
         try:
-            process = subprocess.Popen(
-                args,
-                shell=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=False,
-                start_new_session=True,
-            )
+            process = spawn_owned_process(args)
         except FileNotFoundError as exc:
             raise TranscriptError(
                 TranscriptErrorCode.TOOL_MISSING,
@@ -215,6 +213,7 @@ class YtDlpTranscriptSource:
             with self._lock:
                 if self._process is process:
                     self._process = None
+            release_owned_process(process)
         if self._cancelled.is_set() or bool(is_cancelled and is_cancelled()):
             raise TranscriptError(TranscriptErrorCode.CANCELLED, "Operação cancelada.")
         if output_exceeded:
@@ -303,9 +302,7 @@ class YtDlpTranscriptSource:
 
 def _base_args() -> list[str]:
     return [
-        sys.executable,
-        "-m",
-        "yt_dlp",
+        *ytdlp_command(),
         "--ignore-config",
         "--no-plugin-dirs",
         "--no-cache-dir",
@@ -384,13 +381,7 @@ def _bounded(value: object, limit: int) -> str | None:
 
 
 def _signal_process_tree(process: subprocess.Popen[bytes], sig: int) -> None:
-    if process.poll() is not None:
-        return
-    if os.name == "posix":
-        with suppress(ProcessLookupError):
-            _kill_process_group(process.pid, sig)
-        return
-    process.kill()
+    signal_owned_process_tree(process, sig)
 
 
 def _kill_process_group(pid: int, sig: int) -> None:

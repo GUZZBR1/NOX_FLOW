@@ -301,8 +301,6 @@ class FFmpegMediaProcessor:
                 (
                     "-c:v",
                     "mjpeg",
-                    "-frames:v",
-                    "1",
                     "-disposition:v:0",
                     "attached_pic",
                     "-metadata:s:v",

@@ -170,12 +170,6 @@ def main() -> int:
             foundation.transcripts,
             media_discover_formats=foundation.media.discover_formats,
             media_plan_video=foundation.media.plan_video,
-            media_generate_video=lambda metadata, plan, confirmed: foundation.media.generate_video(
-                metadata,
-                plan,
-                transcode_confirmed=confirmed,
-            ),
-            media_generate_mp3=foundation.media.generate_mp3,
             media_cancel=foundation.media.cancel,
             media_prepare=foundation.media.prepare,
             queue=queue_probe,
@@ -335,17 +329,20 @@ def main() -> int:
             checks[f"page_{page_name}_essentials_reachable"] = (
                 not missing and not hidden_by_state and not unreachable
             )
+            horizontal_scroll = bool(
+                scroll is not None and scroll.horizontalScrollBar().maximum() > 0
+            )
             details[f"page_{page_name}"] = {
                 "missing": missing,
                 "hidden_by_state": hidden_by_state,
                 "unreachable": unreachable,
-                "horizontal_scroll": bool(
-                    scroll is not None and scroll.horizontalScrollBar().maximum() > 0
-                ),
+                "horizontal_scroll": horizontal_scroll,
                 "vertical_scroll": bool(
                     scroll is not None and scroll.verticalScrollBar().maximum() > 0
                 ),
             }
+            if app.platformName() != "offscreen" and logical.width() >= 800:
+                checks[f"page_{page_name}_no_horizontal_scroll"] = not horizontal_scroll
 
         window.open_diagnostic()
         app.processEvents()

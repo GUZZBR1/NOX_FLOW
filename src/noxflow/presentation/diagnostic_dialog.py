@@ -4,14 +4,13 @@ import logging
 from collections.abc import Callable
 from contextlib import suppress
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
     QLabel,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from noxflow.domain.diagnostics import DiagnosticReport
+from noxflow.presentation.theme import icon as themed_icon
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,6 +60,7 @@ class DiagnosticDialog(QDialog):
         self._thread: QThread | None = None
         self._worker: DiagnosticWorker | None = None
         self._report: DiagnosticReport | None = None
+        self._close_after_shutdown = False
         self.setWindowTitle("Diagnóstico do NoxFlow")
         self.resize(660, 500)
 
@@ -70,10 +71,12 @@ class DiagnosticDialog(QDialog):
         self.output.setObjectName("diagnosticOutput")
         self.run_button = QPushButton("Executar diagnóstico")
         self.run_button.setObjectName("runDiagnostic")
+        self.run_button.setIcon(themed_icon("ri.stethoscope-line"))
         self.run_button.setDefault(True)
         self.run_button.setFocus()
         self.copy_button = QPushButton("Copiar resumo")
         self.copy_button.setObjectName("copyDiagnostic")
+        self.copy_button.setIcon(themed_icon("ri.file-copy-line"))
         self.copy_button.setEnabled(False)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.close)
@@ -145,6 +148,9 @@ class DiagnosticDialog(QDialog):
         self._worker = None
         if thread is not None:
             thread.deleteLater()
+        if self._close_after_shutdown:
+            self._close_after_shutdown = False
+            QTimer.singleShot(0, self.close)
 
     @Slot()
     def copy_summary(self) -> None:
@@ -163,14 +169,8 @@ class DiagnosticDialog(QDialog):
             self._cancel()
             thread.requestInterruption()
             thread.quit()
-            if not thread.wait(6_000):
-                _LOGGER.error("O trabalhador de diagnóstico não encerrou no prazo")
-                event.ignore()
-                QMessageBox.warning(
-                    self,
-                    "Diagnóstico em encerramento",
-                    "Aguarde o encerramento seguro da verificação em andamento.",
-                )
-                return
+            self._close_after_shutdown = True
+            event.ignore()
+            return
         event.accept()
         super().closeEvent(event)

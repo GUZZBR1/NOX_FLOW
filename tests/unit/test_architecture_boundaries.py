@@ -75,3 +75,44 @@ def test_m3_listing_does_not_eagerly_depend_on_m4_transcript_discovery() -> None
         for path in listing_files
     }
     assert all(not imports for imports in violations.values()), violations
+
+
+def test_main_window_uses_only_public_panel_contracts() -> None:
+    path = ROOT / "presentation" / "main_window.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    panel_names = {"video_analysis", "source_analysis", "media_panel", "transcript_panel"}
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute) or not node.attr.startswith("_"):
+            continue
+        owner = node.value
+        if (
+            isinstance(owner, ast.Attribute)
+            and isinstance(owner.value, ast.Name)
+            and owner.value.id == "self"
+            and owner.attr in panel_names
+        ):
+            violations.append(f"{owner.attr}.{node.attr}")
+    assert violations == []
+
+
+def test_gui_has_no_direct_generation_entrypoints() -> None:
+    presentation = ROOT / "presentation"
+    forbidden = {
+        "generate_video=",
+        "generate_mp3=",
+        "generate_batch=",
+        "def start_generation(",
+        "def start_individual(",
+        "def start_batch(",
+        "self.generate_button",
+        "self.start_button",
+        "self.batch_button",
+    }
+    violations: list[str] = []
+    for path in (*presentation.rglob("*.py"), ROOT / "bootstrap" / "gui.py"):
+        text = path.read_text(encoding="utf-8")
+        for token in forbidden:
+            if token in text:
+                violations.append(f"{path.relative_to(ROOT)}: {token}")
+    assert violations == []

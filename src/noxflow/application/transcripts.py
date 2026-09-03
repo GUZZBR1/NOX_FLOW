@@ -23,6 +23,7 @@ from noxflow.domain.transcript import (
     TranscriptErrorCode,
     TranscriptFormat,
     choose_default_track,
+    choose_preferred_track,
     choose_track,
 )
 from noxflow.ports.transcript import TranscriptSourcePort
@@ -44,6 +45,11 @@ class TranscriptResultState(StrEnum):
     CANCELLED = "cancelled"
     NO_SUBTITLES = "no_subtitles"
     FAILED = "failed"
+
+
+class BatchLanguageMode(StrEnum):
+    PREFERRED = "preferred"
+    ALL = "all"
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +77,13 @@ class BatchTranscriptPolicy:
     language_code: str | None = None
     preferred_track_type: TrackType = TrackType.MANUAL
     allow_same_language_type_fallback: bool = True
+    language_mode: BatchLanguageMode = BatchLanguageMode.PREFERRED
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.language_mode, BatchLanguageMode):
+            raise ValueError("modo de idioma do lote inválido")
+        if self.language_mode is BatchLanguageMode.ALL and self.language_code is not None:
+            raise ValueError("todos os idiomas não aceita um idioma específico")
 
 
 class TranscriptService:
@@ -237,8 +250,7 @@ class TranscriptService:
                 break
             try:
                 discovery = self.discover(video_id, title)
-                track = _choose_for_policy(discovery.tracks, policy)
-                result = self.generate(track, title, policy.format, is_cancelled=cancelled)
+                selected_tracks = _tracks_for_policy(discovery.tracks, policy)
             except TranscriptError as error:
                 state = (
                     TranscriptResultState.NO_SUBTITLES
@@ -247,11 +259,27 @@ class TranscriptService:
                     if error.code is TranscriptErrorCode.CANCELLED
                     else TranscriptResultState.FAILED
                 )
+                selected_tracks = ()
                 result = TranscriptResult(video_id, title, state, error=error)
-            results.append(result)
-            if on_result is not None:
-                on_result(result, index, len(planned))
-            if result.state is TranscriptResultState.CANCELLED:
+                results.append(result)
+                if on_result is not None:
+                    on_result(result, index, len(planned))
+            for track in selected_tracks:
+                try:
+                    result = self.generate(track, title, policy.format, is_cancelled=cancelled)
+                except TranscriptError as error:
+                    state = (
+                        TranscriptResultState.CANCELLED
+                        if error.code is TranscriptErrorCode.CANCELLED
+                        else TranscriptResultState.FAILED
+                    )
+                    result = TranscriptResult(video_id, title, state, track=track, error=error)
+                results.append(result)
+                if on_result is not None:
+                    on_result(result, index, len(planned))
+                if result.state is TranscriptResultState.CANCELLED:
+                    break
+            if results and results[-1].state is TranscriptResultState.CANCELLED:
                 break
         return tuple(results)
 
@@ -293,24 +321,58 @@ def _choose_for_policy(
                 "Português não está disponível; escolha outro idioma explicitamente.",
             )
         language = default.language_code
-    else:
-        language = policy.language_code
-    if policy.allow_same_language_type_fallback:
-        try:
-            return choose_track(
-                tracks,
-                language_code=language,
-                track_type=policy.preferred_track_type,
-            )
-        except TranscriptError as error:
-            if error.code is not TranscriptErrorCode.TRACK_UNAVAILABLE:
-                raise
-            return choose_track(tracks, language_code=language)
-    return choose_track(
+        return choose_preferred_track(
+            tracks,
+            language_code=language,
+            preferred_track_type=policy.preferred_track_type,
+            allow_same_language_type_fallback=policy.allow_same_language_type_fallback,
+        )
+    return choose_preferred_track(
         tracks,
-        language_code=language,
-        track_type=policy.preferred_track_type,
+        language_code=policy.language_code,
+        preferred_track_type=policy.preferred_track_type,
+        allow_same_language_type_fallback=policy.allow_same_language_type_fallback,
     )
+
+
+def _tracks_for_policy(
+    tracks: tuple[SubtitleTrack, ...], policy: BatchTranscriptPolicy
+) -> tuple[SubtitleTrack, ...]:
+    if policy.language_mode is BatchLanguageMode.PREFERRED:
+        return (_choose_for_policy(tracks, policy),)
+    if not tracks:
+        raise TranscriptError(
+            TranscriptErrorCode.NO_SUBTITLES,
+            "Nenhuma transcrição disponível para este vídeo.",
+        )
+    unique = {track.stable_key: track for track in tracks}
+    by_language: dict[str, list[SubtitleTrack]] = {}
+    for track in unique.values():
+        by_language.setdefault(track.stable_key[1], []).append(track)
+    selected: list[SubtitleTrack] = []
+    for language in sorted(by_language):
+        language_tracks = by_language[language]
+        preferred = [
+            track for track in language_tracks if track.track_type is policy.preferred_track_type
+        ]
+        if preferred:
+            selected.append(min(preferred, key=lambda track: track.source_reference))
+        elif policy.allow_same_language_type_fallback:
+            selected.append(
+                min(
+                    language_tracks,
+                    key=lambda track: (
+                        0 if track.track_type is TrackType.MANUAL else 1,
+                        track.source_reference,
+                    ),
+                )
+            )
+    if not selected:
+        raise TranscriptError(
+            TranscriptErrorCode.TRACK_UNAVAILABLE,
+            "O tipo de faixa solicitado não está disponível nos idiomas encontrados.",
+        )
+    return tuple(selected)
 
 
 def _artifact_key(track: SubtitleTrack, format: TranscriptFormat) -> TranscriptArtifactKey:

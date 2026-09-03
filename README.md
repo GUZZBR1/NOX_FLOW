@@ -70,3 +70,11 @@ Consulte [fila de downloads](docs/fila_downloads.md), [vídeo e MP3](docs/video_
 [arquitetura](docs/arquitetura.md), [banco](docs/banco_e_migracoes.md),
 [desenvolvimento](docs/desenvolvimento.md) e o [relatório M6](docs/etapa_6_relatorio.md).
 Consulte também o [contrato de design](DESIGN.md) e o [relatório M7](docs/etapa_7_relatorio.md).
+
+## Release Candidate para Windows
+
+A documentação local da M8 descreve o RC `1.0.0rc1`, ainda não publicado. Consulte o
+[guia de instalação e uso](docs/guia_usuario_m8.md), o
+[relatório técnico M8](docs/etapa_8_relatorio.md) e o
+[inventário de terceiros](THIRD_PARTY_NOTICES.md). FFmpeg e ffprobe permanecem externos e devem
+estar disponíveis no `PATH`; Python e yt-dlp não precisam ser instalados pelo usuário do RC.

@@ -117,6 +117,49 @@ def test_focus_indicator_and_accessible_url_name_are_defined(qtbot: QtBot) -> No
     qtbot.waitUntil(window.home_page.url_input.hasFocus)
 
 
+def test_home_status_exposes_semantic_flow_state(qtbot: QtBot) -> None:
+    window = _window(qtbot)
+    window.home_page.url_input.setText("https://example.invalid/video")
+    window.home_page.start_analysis()
+
+    assert window.home_page.status_label.property("semantic") == "error"
+    assert "reconhecida" in window.home_page.status_label.text()
+
+
+def test_results_tab_only_shows_the_tab_relevant_to_the_analyzed_source(
+    qtbot: QtBot, tmp_path: Path
+) -> None:
+    from noxflow.domain.source import SourceKind
+
+    foundation = build_foundation(FixedPathProvider(tmp_path / "produto"))
+    window = MainWindow(
+        _report,
+        lambda: None,
+        video_analysis_operation=lambda _url: VideoMetadata("dQw4w9WgXcQ", "Vídeo"),
+        source_analysis=foundation.source_analysis,
+        selection_model=foundation.selection,
+    )
+    qtbot.addWidget(window)
+    try:
+        assert window.source_analysis is not None
+        video_tab = window._video_tab_index
+        source_tab = window._source_tab_index
+        assert source_tab is not None
+
+        window._route_analysis(SourceKind.VIDEO)
+        assert window.results_tabs.isTabVisible(video_tab)
+        assert not window.results_tabs.isTabVisible(source_tab)
+        assert window.results_tabs.currentWidget() is window.video_analysis
+
+        window._route_analysis(SourceKind.PLAYLIST)
+        assert not window.results_tabs.isTabVisible(video_tab)
+        assert window.results_tabs.isTabVisible(source_tab)
+        assert window.results_tabs.currentWidget() is window.source_analysis
+    finally:
+        window.close()
+        foundation.close()
+
+
 def test_real_foundation_wires_history_settings_and_diagnostics(
     qtbot: QtBot, tmp_path: Path
 ) -> None:

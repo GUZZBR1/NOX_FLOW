@@ -31,6 +31,7 @@ from noxflow.domain.enums import DiagnosticStatus
 from noxflow.domain.media import MediaFormat, MP3Bitrate
 from noxflow.domain.queue import ArtifactKind, ArtifactTaskState, RecoveryAction
 from noxflow.domain.source import SourceKind
+from noxflow.domain.source_url import resolve
 from noxflow.domain.transcript import SubtitleTrack, TrackType, TranscriptFormat
 from noxflow.domain.video import VideoMetadata
 from noxflow.ports.history import (
@@ -47,6 +48,8 @@ from noxflow.ports.history import (
 from noxflow.ports.history import (
     PageCompleted as HistoryPageCompleted,
 )
+from noxflow.presentation import media_panel as media_panel_module
+from noxflow.presentation import transcript_panel as transcript_panel_module
 from noxflow.presentation.diagnostics_page import DiagnosticsPage
 from noxflow.presentation.history_page import HistoryPageWidget
 from noxflow.presentation.home_page import HomePage
@@ -56,6 +59,17 @@ from noxflow.presentation.queue_panel import QueuePanel
 from noxflow.presentation.settings_page import SettingsPage
 from noxflow.presentation.theme import apply_product_theme
 from noxflow.presentation.transcript_panel import TranscriptPanel, TranscriptPanelState
+
+# Every enqueue action now opens a blocking review confirmation first (see
+# ``noxflow.presentation.review_dialog``); auto-accept it so keyboard-only
+# submission tests keep exercising submission, not the confirmation dialog.
+
+
+@pytest.fixture(autouse=True)
+def _auto_confirm_review(monkeypatch: Any) -> None:
+    monkeypatch.setattr(media_panel_module, "confirm_review", lambda *args, **kwargs: True)
+    monkeypatch.setattr(transcript_panel_module, "confirm_review", lambda *args, **kwargs: True)
+
 
 VIDEO_URL = "https://www.youtube.com/watch?v=abcdefghijk"
 PLAYLIST_URL = "https://www.youtube.com/playlist?list=PL1234567890123456"
@@ -304,7 +318,12 @@ def test_home_enter_dispatches_video_and_origin_urls_without_mouse(
     expected_kind: SourceKind,
 ) -> None:
     dispatched: list[tuple[str, SourceKind]] = []
-    page = HomePage(lambda value, kind: dispatched.append((value, kind)))
+
+    def dispatch(value: str) -> bool:
+        dispatched.append((value, resolve(value).kind))
+        return True
+
+    page = HomePage(dispatch)
     _show(qtbot, page)
     page.url_input.setFocus()
     QTest.keyClicks(page.url_input, url)
@@ -312,7 +331,6 @@ def test_home_enter_dispatches_video_and_origin_urls_without_mouse(
     QTest.keyClick(page.url_input, Qt.Key.Key_Return)
 
     assert dispatched == [(url, expected_kind)]
-    assert page.status_label.text() == "Análise iniciada. Abrindo Resultados…"
 
 
 def test_ctrl_l_returns_from_any_page_and_selects_the_complete_home_url(qtbot: QtBot) -> None:
@@ -388,7 +406,6 @@ def test_transcript_track_format_and_enabled_enqueue_work_by_keyboard(qtbot: QtB
     enqueued: list[tuple[str, str, SubtitleTrack, TranscriptFormat]] = []
     panel = TranscriptPanel(
         discover=lambda _video_id, _title: (track,),
-        generate=lambda *_args: None,
         enqueue_transcript=lambda video_id, title, selected, output: enqueued.append(
             (video_id, title, selected, output)
         ),

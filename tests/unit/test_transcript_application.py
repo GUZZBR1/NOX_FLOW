@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from noxflow.application.transcripts import (
+    BatchLanguageMode,
     BatchTranscriptPolicy,
     TranscriptResult,
     TranscriptResultState,
@@ -448,6 +449,69 @@ def test_batch_same_language_type_fallback_obeys_policy() -> None:
     assert strict[0].state is TranscriptResultState.FAILED
     assert strict[0].error is not None
     assert strict[0].error.code is TranscriptErrorCode.TRACK_UNAVAILABLE
+
+
+def test_batch_generic_portuguese_preference_selects_pt_br_real_track() -> None:
+    brazilian = _track(language="pt-BR")
+    source = FakeSource({VIDEO_A: (brazilian,)})
+    service, _, _ = _service(source)
+
+    results = service.generate_batch(
+        ((VIDEO_A, "A"),),
+        BatchTranscriptPolicy(TranscriptFormat.TXT, language_code="pt"),
+    )
+
+    assert results[0].state is TranscriptResultState.COMPLETED
+    assert results[0].track == brazilian
+    assert source.obtain_calls == [brazilian]
+
+
+def test_batch_all_languages_selects_one_track_per_real_language_without_duplicates() -> None:
+    pt_manual = _track(language="pt-BR")
+    pt_automatic = _track(language="pt-BR", kind=TrackType.AUTOMATIC)
+    en_automatic = _track(language="en", kind=TrackType.AUTOMATIC)
+    source = FakeSource({VIDEO_A: (pt_manual, pt_manual, pt_automatic, en_automatic)})
+    service, _, _ = _service(source)
+
+    results = service.generate_batch(
+        ((VIDEO_A, "A"),),
+        BatchTranscriptPolicy(
+            TranscriptFormat.TXT,
+            preferred_track_type=TrackType.MANUAL,
+            allow_same_language_type_fallback=True,
+            language_mode=BatchLanguageMode.ALL,
+        ),
+    )
+
+    assert [result.state for result in results] == [
+        TranscriptResultState.COMPLETED,
+        TranscriptResultState.COMPLETED,
+    ]
+    assert [(track.language_code, track.track_type) for track in source.obtain_calls] == [
+        ("en", TrackType.AUTOMATIC),
+        ("pt-BR", TrackType.MANUAL),
+    ]
+
+
+def test_batch_all_languages_strict_source_type_uses_only_existing_matching_tracks() -> None:
+    pt_manual = _track(language="pt-BR")
+    en_automatic = _track(language="en", kind=TrackType.AUTOMATIC)
+    source = FakeSource({VIDEO_A: (pt_manual, en_automatic)})
+    service, _, _ = _service(source)
+
+    results = service.generate_batch(
+        ((VIDEO_A, "A"),),
+        BatchTranscriptPolicy(
+            TranscriptFormat.TXT,
+            preferred_track_type=TrackType.AUTOMATIC,
+            allow_same_language_type_fallback=False,
+            language_mode=BatchLanguageMode.ALL,
+        ),
+    )
+
+    assert len(results) == 1
+    assert results[0].track == en_automatic
+    assert source.obtain_calls == [en_automatic]
 
 
 def test_batch_cancellation_stops_before_next_video_and_reports_progress_once() -> None:

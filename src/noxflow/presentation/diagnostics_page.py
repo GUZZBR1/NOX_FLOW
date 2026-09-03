@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
 )
 
 from noxflow.domain.diagnostics import DiagnosticReport
+from noxflow.domain.enums import DiagnosticStatus
+from noxflow.presentation.theme import icon as themed_icon
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,6 +45,7 @@ class _DiagnosticPageWorker(QObject):
 
 
 class DiagnosticsPage(QWidget):
+    shutdown_completed = Signal()
     diagnostic_completed = Signal(object)
 
     def __init__(
@@ -67,8 +70,6 @@ class DiagnosticsPage(QWidget):
         self._worker: _DiagnosticPageWorker | None = None
         self._external_busy = False
 
-        title = QLabel("Diagnóstico")
-        title.setObjectName("pageTitle")
         self.status_label = QLabel("Execute a verificação do ambiente.")
         self.status_label.setObjectName("diagnosticsStatus")
         self.summary = QPlainTextEdit()
@@ -86,13 +87,18 @@ class DiagnosticsPage(QWidget):
 
         self.run_button = QPushButton("Executar diagnóstico")
         self.run_button.setObjectName("runDiagnosticsPage")
+        self.run_button.setProperty("primary", True)
+        self.run_button.setIcon(themed_icon("ri.stethoscope-line", on_accent=True))
         self.copy_button = QPushButton("Copiar diagnóstico")
         self.copy_button.setObjectName("copyDiagnosticsPage")
+        self.copy_button.setIcon(themed_icon("ri.file-copy-line"))
         self.copy_button.setEnabled(False)
         self.logs_button = QPushButton("Resumo dos logs")
         self.logs_button.setObjectName("recentDiagnosticsLogs")
+        self.logs_button.setIcon(themed_icon("ri.file-list-3-line"))
         self.open_logs_button = QPushButton("Abrir pasta de logs")
         self.open_logs_button.setObjectName("openDiagnosticsLogs")
+        self.open_logs_button.setIcon(themed_icon("ri.folder-open-line"))
         self.open_logs_button.setEnabled(open_logs is not None)
 
         buttons = QHBoxLayout()
@@ -105,7 +111,7 @@ class DiagnosticsPage(QWidget):
             buttons.addWidget(button)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(title)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.status_label)
         layout.addWidget(self.summary, 2)
         layout.addWidget(QLabel("Logs recentes (conteúdo limitado e sanitizado)"))
@@ -148,7 +154,13 @@ class DiagnosticsPage(QWidget):
             self._show_error()
             return
         self._report = value
-        self.status_label.setText(f"Estado geral: {value.status.value}")
+        label, semantic = {
+            DiagnosticStatus.APPROVED: ("Tudo certo", "success"),
+            DiagnosticStatus.WARNING: ("Atenção necessária", "warning"),
+            DiagnosticStatus.ERROR: ("Erro encontrado", "error"),
+        }[value.status]
+        self.status_label.setText(f"Estado geral: {label}")
+        self._set_status_semantic(semantic)
         self.summary.setPlainText(value.sanitized_summary())
         self.copy_button.setEnabled(True)
         self.diagnostic_completed.emit(value)
@@ -156,7 +168,15 @@ class DiagnosticsPage(QWidget):
     @Slot()
     def _show_error(self) -> None:
         self.status_label.setText("Não foi possível concluir o diagnóstico.")
+        self._set_status_semantic("error")
         self.summary.setPlainText("Tente novamente ou consulte o resumo dos logs.")
+
+    def _set_status_semantic(self, semantic: str) -> None:
+        self.status_label.setProperty("semantic", semantic)
+        style = self.status_label.style()
+        if style is not None:
+            style.unpolish(self.status_label)
+            style.polish(self.status_label)
 
     @Slot()
     def _thread_finished(self) -> None:
@@ -166,6 +186,7 @@ class DiagnosticsPage(QWidget):
         self.run_button.setEnabled(True)
         if thread is not None:
             thread.deleteLater()
+        self.shutdown_completed.emit()
 
     @Slot()
     def copy_summary(self) -> None:
@@ -191,6 +212,7 @@ class DiagnosticsPage(QWidget):
             self.status_label.setText("Não foi possível abrir a pasta de logs.")
 
     def shutdown(self, timeout_ms: int = 6_000) -> bool:
+        del timeout_ms
         thread = self._thread
         if thread is None or not thread.isRunning():
             return True
@@ -203,7 +225,7 @@ class DiagnosticsPage(QWidget):
         self._cancel()
         thread.requestInterruption()
         thread.quit()
-        return thread.wait(timeout_ms)
+        return False
 
     def set_external_busy(self, busy: bool) -> None:
         self._external_busy = busy

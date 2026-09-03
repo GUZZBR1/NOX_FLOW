@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -89,7 +90,10 @@ def test_exact_safe_args_and_complete_mapping(monkeypatch: pytest.MonkeyPatch) -
         URL.normalized,
     ]
     assert seen["kwargs"]["shell"] is False
-    assert seen["kwargs"]["start_new_session"] is True
+    assert seen["kwargs"]["start_new_session"] is (os.name == "posix")
+    assert seen["kwargs"]["creationflags"] == (0x00000200 if os.name == "nt" else 0)
+    assert seen["kwargs"]["env"]["PYTHONUTF8"] == "1"
+    assert seen["kwargs"]["env"]["PYTHONIOENCODING"] == "utf-8"
     assert result.title == "Título"
     assert result.channel_id == "UC123"
     assert result.upload_date == date(2026, 8, 11)

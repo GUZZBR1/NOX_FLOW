@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -103,7 +104,10 @@ def test_discovery_uses_hardened_subtitle_only_process_and_maps_tracks(
         f"https://www.youtube.com/watch?v={VIDEO_ID}",
     ]
     assert seen["kwargs"]["shell"] is False
-    assert seen["kwargs"]["start_new_session"] is True
+    assert seen["kwargs"]["start_new_session"] is (os.name == "posix")
+    assert seen["kwargs"]["creationflags"] == (0x00000200 if os.name == "nt" else 0)
+    assert seen["kwargs"]["env"]["PYTHONUTF8"] == "1"
+    assert seen["kwargs"]["env"]["PYTHONIOENCODING"] == "utf-8"
     assert [(track.language_code, track.track_type, track.source_format) for track in tracks] == [
         ("pt-BR", TrackType.MANUAL, "vtt"),
         ("pt-BR", TrackType.AUTOMATIC, "vtt"),
@@ -180,13 +184,16 @@ def test_obtain_materializes_only_exact_subtitle_in_controlled_temporary_directo
     assert "--sub-langs" in args and args[args.index("--sub-langs") + 1] == "pt-BR"
     assert "--sub-format" in args and args[args.index("--sub-format") + 1] == "vtt"
     assert args[args.index("--output") + 1] == "%(id)s.%(ext)s"
-    assert seen["kwargs"] == {
-        "shell": False,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "text": False,
-        "start_new_session": True,
-    }
+    kwargs = cast(dict[str, object], seen["kwargs"])
+    assert kwargs["shell"] is False
+    assert kwargs["stdout"] == subprocess.PIPE
+    assert kwargs["stderr"] == subprocess.PIPE
+    assert kwargs["text"] is False
+    assert kwargs["start_new_session"] is (os.name == "posix")
+    assert kwargs["creationflags"] == (0x00000200 if os.name == "nt" else 0)
+    environment = cast(dict[str, str], kwargs["env"])
+    assert environment["PYTHONUTF8"] == "1"
+    assert environment["PYTHONIOENCODING"] == "utf-8"
     assert source.source_format == "vtt"
     assert "Olá, 世界 👋" in source.content
     assert not cast(Path, seen["root"]).exists()

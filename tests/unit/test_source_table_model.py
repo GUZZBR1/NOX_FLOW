@@ -239,6 +239,8 @@ def test_data_returns_foreground_color_for_unavailable(model: SourceTableModel) 
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor
 
+    from noxflow.presentation import theme
+
     model.set_items(
         [
             _item("aaaaaaaaaaa", availability=Availability.PRIVATE),
@@ -248,10 +250,10 @@ def test_data_returns_foreground_color_for_unavailable(model: SourceTableModel) 
     )
     assert model.data(
         model.index(0, SourceColumn.AVAILABILITY), Qt.ItemDataRole.ForegroundRole
-    ) == QColor("#a40000")
+    ) == QColor(theme.ERROR)
     assert model.data(
         model.index(1, SourceColumn.AVAILABILITY), Qt.ItemDataRole.ForegroundRole
-    ) == QColor("#7a5900")
+    ) == QColor(theme.WARNING)
     assert (
         model.data(model.index(2, SourceColumn.AVAILABILITY), Qt.ItemDataRole.ForegroundRole)
         is None

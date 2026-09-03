@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 from typing import cast
-
-import pytest
 
 from noxflow.adapters.database.gateway import SqliteDatabaseGateway
 from noxflow.adapters.media.ffmpeg import FFmpegMediaProcessor
@@ -81,13 +80,15 @@ class _BlockingCancelExecutor:
         self.release.wait(timeout=2)
 
 
-def _wait_for_owned_process(processor: FFmpegMediaProcessor, *, timeout: float = 5.0) -> int:
+def _wait_for_owned_process(
+    processor: FFmpegMediaProcessor, *, timeout: float = 5.0
+) -> subprocess.Popen[bytes]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with processor._lock:
             process = processor._process
         if process is not None and process.poll() is None:
-            return process.pid
+            return process
         Event().wait(0.01)
     raise AssertionError("FFmpeg did not become active before the timeout")
 
@@ -101,8 +102,7 @@ def _process_group_exists(process_group_id: int) -> bool:
     return True
 
 
-@pytest.mark.skipif(os.name != "posix", reason="prova específica de ownership no Linux")
-def test_scheduler_shutdown_reaps_owned_real_ffmpeg_process_group(
+def test_scheduler_shutdown_reaps_owned_real_ffmpeg_process(
     tmp_path: Path,
     ffmpeg_tools: tuple[Path, Path],
 ) -> None:
@@ -128,11 +128,16 @@ def test_scheduler_shutdown_reaps_owned_real_ffmpeg_process_group(
 
     try:
         assert executor.started.wait(timeout=2)
-        pid = _wait_for_owned_process(executor.processor)
-        get_process_group_id = cast(Callable[[int], int], vars(os)["getpgid"])
-        process_group_id = get_process_group_id(pid)
-        assert process_group_id == pid
-        assert _process_group_exists(process_group_id)
+        process = _wait_for_owned_process(executor.processor)
+        pid = process.pid
+        assert pid > 0
+        assert process.poll() is None
+        process_group_id: int | None = None
+        if os.name == "posix":
+            get_process_group_id = cast(Callable[[int], int], vars(os)["getpgid"])
+            process_group_id = get_process_group_id(pid)
+            assert process_group_id == pid
+            assert _process_group_exists(process_group_id)
 
         shutdown_started = time.monotonic()
         assert scheduler.shutdown(timeout_seconds=5)
@@ -140,9 +145,13 @@ def test_scheduler_shutdown_reaps_owned_real_ffmpeg_process_group(
 
         record = gateway.get_task(task.id)
         assert record is not None
-        assert record.task.state is ArtifactTaskState.CANCELLED
+        assert record.task.state is ArtifactTaskState.INTERRUPTED
+        assert record.task.error_code == "interrupted"
         assert scheduler.snapshot().active_workers == 0
-        assert not _process_group_exists(process_group_id)
+        assert process.pid == pid
+        assert process.poll() is not None
+        if process_group_id is not None:
+            assert not _process_group_exists(process_group_id)
     finally:
         scheduler.shutdown(timeout_seconds=5)
         gateway.close()

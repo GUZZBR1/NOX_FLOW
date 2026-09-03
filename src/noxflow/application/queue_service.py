@@ -25,7 +25,14 @@ from noxflow.application.queue_view import (
     RecoveryRowSnapshot,
     RecoverySnapshot,
 )
-from noxflow.application.transcripts import BatchTranscriptPolicy
+from noxflow.application.review_intent import (
+    EnqueueMediaCommand,
+    EnqueueTranscriptBatchCommand,
+    EnqueueTranscriptCommand,
+    ReviewIntent,
+    ReviewIntentMapper,
+)
+from noxflow.application.transcripts import BatchLanguageMode, BatchTranscriptPolicy
 from noxflow.domain.media import (
     MediaFormat,
     MediaMetadata,
@@ -63,6 +70,7 @@ class QueueService:
             [str, VideoProfileRequest], tuple[VideoOutputPlan, tuple[MediaFormat, ...]]
         ]
         | None = None,
+        register_video: Callable[[str, str], object] | None = None,
         recovery: ArtifactRecoveryInspector | None = None,
     ) -> None:
         self._repository = repository
@@ -72,9 +80,12 @@ class QueueService:
             max_workers=1, thread_name_prefix="noxflow-queue-submit"
         )
         self._resolve_video_plan = resolve_video_plan
+        self._register_video = register_video
         self._recovery_inspector = recovery
         self._close_lock = Lock()
         self._closed = False
+        self._close_clean: bool | None = None
+        self._close_in_progress = False
 
     def recover_startup(self) -> int:
         """Make abandoned executions honest before opening the dispatch gate."""
@@ -101,14 +112,26 @@ class QueueService:
         self._scheduler.start()
         return interrupted
 
-    def close(self) -> None:
+    def close(self) -> bool:
         with self._close_lock:
-            if self._closed:
-                return
+            if self._close_clean is True:
+                return True
+            if self._close_in_progress:
+                return False
+            first_close = not self._closed
             self._closed = True
-        self._scheduler.shutdown(timeout_seconds=8.0)
-        self._queries.shutdown(wait=False, cancel_futures=True)
-        self._submissions.shutdown(wait=False, cancel_futures=True)
+            self._close_in_progress = True
+        clean = self._scheduler.shutdown(timeout_seconds=8.0)
+        # Once close returns, no facade-owned executor may still reach the
+        # repository. Pending work is cancelled and an already-running call is
+        # joined before the database owner is allowed to dispose the gateway.
+        if first_close:
+            self._queries.shutdown(wait=True, cancel_futures=True)
+            self._submissions.shutdown(wait=True, cancel_futures=True)
+        with self._close_lock:
+            self._close_clean = clean
+            self._close_in_progress = False
+        return clean
 
     def enqueue_media(
         self,
@@ -190,13 +213,15 @@ class QueueService:
         mp3_profile: MP3Profile | None,
         transcode_confirmed: bool = False,
     ) -> object:
-        return self._submissions.submit(
-            self._enqueue_media_batch_sync,
-            tuple(items),
-            video_request=video_request,
-            mp3_profile=mp3_profile,
-            transcode_confirmed=transcode_confirmed,
-        )
+        with self._close_lock:
+            self._ensure_open_locked()
+            return self._submissions.submit(
+                self._enqueue_media_batch_sync,
+                tuple(items),
+                video_request=video_request,
+                mp3_profile=mp3_profile,
+                transcode_confirmed=transcode_confirmed,
+            )
 
     def _enqueue_media_batch_sync(
         self,
@@ -209,6 +234,7 @@ class QueueService:
         planned = tuple(items)
         jobs = []
         for item in planned:
+            self._ensure_open()
             plan = None
             formats: tuple[MediaFormat, ...] = ()
             if video_request is not None:
@@ -267,12 +293,43 @@ class QueueService:
         plan = PlanSnapshot.from_payload(ArtifactKind.TRANSCRIPT, payload)
         return self._enqueue(video_id, title, [(plan, ResourceClass.NETWORK, identity)])
 
+    def enqueue_review(self, intent: ReviewIntent) -> tuple[JobId, ...]:
+        """Persist every command from one immutable review snapshot through the queue."""
+        result: list[JobId] = []
+        for command in ReviewIntentMapper().to_enqueue_plan(intent).commands:
+            if isinstance(command, EnqueueMediaCommand):
+                result.append(
+                    self.enqueue_media(
+                        command.metadata,
+                        video_plan=command.video_plan,
+                        mp3_profile=command.mp3_profile,
+                        transcode_confirmed=command.transcode_confirmed,
+                        formats=command.formats,
+                    )
+                )
+            elif isinstance(command, EnqueueTranscriptCommand):
+                result.append(
+                    self.enqueue_transcript(
+                        command.video_id,
+                        command.title,
+                        command.track,
+                        command.output_format,
+                    )
+                )
+            elif isinstance(command, EnqueueTranscriptBatchCommand):
+                result.extend(self._enqueue_transcript_batch_sync(command.items, command.policy))
+        return tuple(result)
+
     def enqueue_transcript_batch(
         self,
         items: Sequence[SourceItem],
         policy: BatchTranscriptPolicy,
     ) -> object:
-        return self._submissions.submit(self._enqueue_transcript_batch_sync, tuple(items), policy)
+        with self._close_lock:
+            self._ensure_open_locked()
+            return self._submissions.submit(
+                self._enqueue_transcript_batch_sync, tuple(items), policy
+            )
 
     def _enqueue_transcript_batch_sync(
         self, items: Sequence[SourceItem], policy: BatchTranscriptPolicy
@@ -281,12 +338,17 @@ class QueueService:
         policy_payload = _json_value(asdict(policy))
         jobs = []
         for item in planned:
+            self._ensure_open()
             payload = {
                 "video_id": item.video_id,
                 "title": item.title,
                 "policy": policy_payload,
             }
-            language = policy.language_code or "default-pt"
+            language = (
+                "all-languages"
+                if policy.language_mode is BatchLanguageMode.ALL
+                else policy.language_code or "default-pt"
+            )
             identity = (
                 f"{item.video_id}:transcript:{language}:"
                 f"{policy.preferred_track_type.value}:{policy.format.value}"
@@ -312,6 +374,7 @@ class QueueService:
         title: str,
         plans: Sequence[tuple[PlanSnapshot, ResourceClass, str]],
     ) -> JobId:
+        self._ensure_open()
         if not plans:
             raise ValueError("select at least one artifact")
         job_id = JobId.new()
@@ -354,6 +417,8 @@ class QueueService:
         with self._close_lock:
             if self._closed:
                 raise RuntimeError("A fila já foi encerrada.")
+            if self._register_video is not None:
+                self._register_video(video_id, title)
             self._repository.create_job(
                 Job(job_id, video_id, title),
                 tasks,
@@ -372,6 +437,14 @@ class QueueService:
                     )
         self._scheduler.wake()
         return job_id
+
+    def _ensure_open(self) -> None:
+        with self._close_lock:
+            self._ensure_open_locked()
+
+    def _ensure_open_locked(self) -> None:
+        if self._closed:
+            raise RuntimeError("A fila já foi encerrada.")
 
     # QueueUiFacade -----------------------------------------------------
     def request_page(

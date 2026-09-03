@@ -1,0 +1,6 @@
+NoxFlow 1.0.0rc1
+Platform: Windows x64
+Entrypoint: noxflow.bootstrap.gui:main
+Distribution: PyInstaller onedir; Inno Setup per-user installer
+FFmpeg policy: external via PATH
+Code signing: not signed

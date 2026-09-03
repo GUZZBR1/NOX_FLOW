@@ -344,3 +344,151 @@ Bloqueios restantes, e somente eles:
 
 FFmpeg, shutdown real, suíte sem skips, qualidade, build, lock, banco e processos órfãos estão
 comprovados. A versão permanece 0.6.0 e a M8 não foi iniciada.
+
+---
+
+## Continuação M7.1 nativa no Windows — 2026-08-13
+
+### Ambiente e setup
+
+- Windows 11 Home 25H2, build `26200.9168`, AMD64; PowerShell Desktop 5.1.26100.9168.
+- CPython 3.12.13 x64 gerenciado pelo uv; `.venv` Windows reconstruída do zero.
+- uv 0.12.0; `uv sync --frozen --extra dev`: PASS, 25 pacotes compatíveis.
+- PySide6 6.11.1 e yt-dlp 2026.07.04 importados pela `.venv`.
+- FFmpeg/ffprobe BtbN GPL `N-125875-g5d4d3bdc61-20260731`, instalados via WinGet com
+  verificação de hash do pacote.
+
+Os comandos globais `python`/`python3` são aliases inválidos da Microsoft Store e o launcher `py`
+não está instalado; o projeto usa a `.venv`/uv e não depende desses aliases.
+
+### Correções Windows comprovadas
+
+- O teste de shutdown FFmpeg deixou de ser POSIX-only. No Windows ele captura o `Popen`/PID
+  pertencente ao NoxFlow, prova que está vivo antes do shutdown e encerrado depois, sem matar por
+  nome ou enumerar processos globais.
+- Subprocessos yt-dlp agora usam ownership cross-platform centralizado: sessão/grupo no POSIX e
+  Job Object com `KILL_ON_JOB_CLOSE` no Windows. Uma integração nativa cria um descendente real e
+  comprova que o cancelamento encerra a árvore pertencente.
+- A captura de FFmpeg/ffprobe e filhos Python passou a decodificar UTF-8 explicitamente. Isso
+  removeu o `UnicodeDecodeError` de CP1252 reproduzido em path com espaços e Unicode.
+- Uma janela de teardown de `QThread` em `MediaPanel` foi corrigida. Antes da correção houve abort
+  nativo intermitente; depois, 300 execuções focadas de lifecycle passaram sem abort.
+- O script Windows deixou de aceitar prompts agregados/falsos positivos: registra checks
+  individuais, sequência, timestamps, artefatos, PIDs próprios, medições e cleanup mesmo em erro.
+  O arquivo usa UTF-8 com BOM para Windows PowerShell 5.1.
+
+### Gate Windows final automatizado
+
+- Ruff: **PASS** — `All checks passed!`.
+- Formatação: **PASS** — 200 arquivos.
+- mypy strict: **PASS** — 178 arquivos, zero issues.
+- pytest offline com FFmpeg/ffprobe controlados: **PASS — 849 passed, 6 skipped, 1 deselected**
+  em 46,25 s. Os seis skips restantes são provas explicitamente POSIX, dois casos de symlink
+  indisponível no checkout Windows e um caso de SIGKILL inexistente no Windows; nenhum é skip M5.
+- `test_ffmpeg_media_m5.py`: **19/19 PASS**; os 15 casos antes ignorados executaram.
+- FFmpeg ativo + shutdown: **2/2 PASS** no Windows.
+- `uv lock --check --offline`: **PASS**, 25 pacotes.
+- `uv build --offline`: **PASS**; wheel e sdist `0.6.0`.
+- Wheel: metadata `Version: 0.6.0`, migration `0004_m6_queue` e `py.typed` presentes.
+- Banco temporário: revision `0004_m6_queue`, schema 4, integridade **PASS**.
+- Processos NoxFlow/yt-dlp/FFmpeg/ffprobe órfãos após o gate: **zero**.
+
+O roteiro `-AutomatedOnly` foi executado com backend Qt `windows` e produziu
+`m71-windows-evidence/m71-windows-smoke.log` e
+`m71-windows-evidence/m71-windows-automatic-results.json`. Os quatro probes técnicos
+100/125/150/175% passaram, mas o JSON mantém corretamente teclado, 1024×640 e escala físicos como
+`NÃO VALIDADO`.
+
+### Smoke real parcial de rede e Unicode
+
+Em `m71-windows-evidence/Vídeos São José`, usando um vídeo público, foram comprovados:
+
+- análise real de URL e 30 formatos;
+- vídeo 256×144 H.264/AAC, 5.571.480 bytes, validado por ffprobe;
+- MP3 128 kbps com metadata e capa, 3.783.794 bytes, validado por ffprobe;
+- legenda manual PT-BR VTT estruturalmente válida;
+- path absoluto contendo espaços e caracteres Unicode.
+
+O teste de rede separado passou 1/1. Shorts, playlist/canal, fluxo completo da fila, retry,
+persistência de configurações e abertura física de arquivo/pasta não receberam uma execução
+manual integral nesta continuação e permanecem `NÃO VALIDADO` no smoke de produto.
+
+### Evidência física restante
+
+O host possui monitores 1920×1080 e 1024×768; o segundo oferece área útil 1024×720 em DPI
+96 (100%). Foi possível iniciar o entrypoint nativo e medir uma área cliente 1024×640, mas o
+monitor não oferece modo de desktop 1024×640. O script endurecido rejeita 1024×768 como prova
+física 1024×640. As escalas reais 125%, 150% e 175% também não foram configuradas/observadas.
+
+| Critério pendente | Resultado Windows | Evidência |
+| --- | --- | --- |
+| 15 integrações FFmpeg M5 | PASS | M5 19/19, zero skips M5 |
+| shutdown FFmpeg ativo | PASS | PID/handle próprio encerrado; 2/2 |
+| árvore yt-dlp/filhos no cancelamento | PASS | Job Object + integração nativa |
+| teclado automatizado | PASS | suíte pytest-qt incluída no gate 849 |
+| teclado físico completo | NÃO VALIDADO | checklist manual não executado integralmente |
+| 1024×640 técnico | PASS | backend Qt Windows e probes |
+| desktop físico 1024×640 | NÃO VALIDADO | monitor disponível é 1024×768 |
+| escala técnica 100–175% | PASS | quatro processos Qt Windows |
+| escala real 100% | PASS | DPI 96 observado no monitor real |
+| escala real 125/150/175% | NÃO VALIDADO | não configurada no sistema |
+| vídeo/MP3/legenda/Unicode | PASS | artefatos reais validados por ffprobe/VTT |
+| smoke completo do produto | NÃO VALIDADO | fluxo manual integral não concluído |
+
+### Versão e decisão desta continuação
+
+- Versão antes: `0.6.0`.
+- Versão depois: `0.6.0`.
+- Nenhuma migration M7.1 foi criada.
+
+Os bloqueadores de código Windows encontrados foram corrigidos e os gates automatizados passam,
+mas a regra da etapa proíbe inferir PASS físico. Permanecem sem evidência real integral o desktop
+1024×640, escalas 125–175%, fluxo físico de teclado e o smoke manual completo. Por isso não há
+bump para `0.7.0`.
+
+Classificação da continuação Windows: **M7 REPROVADA**.
+# Refinamento M7.2
+
+## Problema e causa
+
+A validação física revelou que a preferência genérica `pt` era encaminhada para a mesma
+função usada pela seleção explícita de uma faixa. Como essa função exige igualdade exata,
+uma faixa real `pt-BR` era rejeitada e a interface mostrava apenas o nome humano
+`Portuguese (Brazil)` na mensagem. O nome não era a causa: faltava separar preferência
+compatível de identidade explícita.
+
+## Legendas e idiomas
+
+- A seleção explícita continua exata e preserva o identificador real retornado pelo yt-dlp.
+- A preferência `pt` aceita variantes portuguesas com ordem determinística `pt-BR`, `pt` e
+  demais `pt-*`; uma preferência regional pode cair para `pt` quando a política permite.
+- O modo de lote `Todos os idiomas` gera somente faixas descobertas, uma por idioma real,
+  respeitando preferência manual/automática e deduplicação.
+- `live_chat` permanece excluído. Manual e automática continuam sendo tipos de fonte;
+  TXT, Markdown, SRT, VTT e JSON continuam sendo formatos de saída.
+- A UI agora separa `Fonte da legenda`, `Idioma`, `Legenda disponível` e `Formato`, usa nomes
+  humanos acompanhados da tag quando útil e preenche os idiomas individuais dinamicamente.
+
+## UX anterior e nova
+
+Os painéis de Legendas e Vídeo/MP3 exibiam simultaneamente execução imediata, operação em
+lote e dois botões de fila. A superfície M7.2 mantém os use cases existentes, mas apresenta
+um único botão primário `Adicionar à fila`, cujo texto e destino acompanham a seleção
+atual. `Cancelar` aparece somente durante operação cancelável e `Nova operação` permanece
+secundária. A área vazia de resultados foi reduzida.
+
+## MP3 e erros
+
+Com `Gerar MP3` desmarcado, qualidade e capa ficam funcional e visualmente desabilitadas.
+Ao reativar MP3, ambos são habilitados imediatamente e preservam bitrate/capa escolhidos na
+operação. Falhas inesperadas de mídia continuam registradas com traceback nos logs, enquanto
+a interface oferece causa resumida quando segura e orienta o usuário ao Diagnóstico nos
+demais casos.
+
+## Testes
+
+Foram adicionadas regressões para compatibilidade `pt`/`pt-BR`, fallback regional, idiomas
+não portugueses, escolha explícita estrita, todos os idiomas/deduplicação, estados MP3 e
+o botão primário unificado. O gate final M7.2 registrou Ruff e format aprovados, mypy strict
+aprovado, 848 testes aprovados (22 skips existentes, 1 teste de rede desmarcado) e build
+offline da versão `0.6.0` aprovado.

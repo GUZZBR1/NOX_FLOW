@@ -15,18 +15,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from noxflow.domain.source import SourceKind
-from noxflow.domain.source_url import classify
+from noxflow.presentation.flow_state import AnalysisFlowSnapshot, FlowPhase
+from noxflow.presentation.theme import icon as themed_icon
 
 
 class HomePage(QWidget):
-    """Classify a supported YouTube URL and dispatch it to the existing use case UI."""
+    """Collect a URL and leave validation/routing to the flow controller."""
 
-    analysis_requested = Signal(str, object)
+    analysis_requested = Signal(str)
 
     def __init__(
         self,
-        dispatch: Callable[[str, SourceKind], None],
+        dispatch: Callable[[str], bool],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -52,9 +52,11 @@ class HomePage(QWidget):
         self.analyze_button.setObjectName("homeAnalyze")
         self.analyze_button.setAccessibleName("Analisar URL")
         self.analyze_button.setProperty("primary", True)
+        self.analyze_button.setIcon(themed_icon("ri.search-line", on_accent=True))
         self.status_label = QLabel("Pronto para analisar.")
         self.status_label.setObjectName("homeStatus")
         self.status_label.setProperty("role", "muted")
+        self.status_label.setProperty("semantic", "neutral")
         self.status_label.setWordWrap(True)
 
         entry = QHBoxLayout()
@@ -95,18 +97,45 @@ class HomePage(QWidget):
     def set_busy(self, busy: bool, message: str | None = None) -> None:
         self.url_input.setEnabled(not busy)
         self.analyze_button.setEnabled(not busy)
+        if busy:
+            self._set_semantic("busy")
         if message is not None:
             self.status_label.setText(message)
 
+    def set_status(self, message: str) -> None:
+        self.set_busy(False, message)
+
+    def set_flow_state(self, value: object) -> None:
+        """Reflect the controller phase without coupling status text to color."""
+
+        if not isinstance(value, AnalysisFlowSnapshot):
+            return
+        semantic = {
+            FlowPhase.ANALYZING: "busy",
+            FlowPhase.CANCELLING: "warning",
+            FlowPhase.RECOVERABLE_ERROR: "warning",
+            FlowPhase.FINAL_ERROR: "error",
+            FlowPhase.CANCELLED: "warning",
+            FlowPhase.RESULT: "success",
+        }.get(value.phase, "neutral")
+        self._set_semantic(semantic)
+
     def start_analysis(self) -> None:
         raw = self.url_input.text().strip()
-        kind = classify(raw)
-        if kind is None:
-            self.status_label.setText(
-                "Essa URL não é reconhecida. Use um vídeo, Shorts, playlist ou canal do YouTube."
-            )
+        if not raw:
+            self.status_label.setText("Informe uma URL do YouTube.")
+            self._set_semantic("error")
             self.url_input.setFocus()
             return
-        self.status_label.setText("Análise iniciada. Abrindo Resultados…")
-        self.analysis_requested.emit(raw, kind)
-        self._dispatch(raw, kind)
+        self.analysis_requested.emit(raw)
+        if not self._dispatch(raw):
+            self.url_input.setFocus()
+
+    def _set_semantic(self, semantic: str) -> None:
+        if self.status_label.property("semantic") == semantic:
+            return
+        self.status_label.setProperty("semantic", semantic)
+        style = self.status_label.style()
+        if style is not None:
+            style.unpolish(self.status_label)
+            style.polish(self.status_label)

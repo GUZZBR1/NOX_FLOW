@@ -8,14 +8,20 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from noxflow.adapters.media.owned_subprocess import (
+    release_owned_process,
+    signal_owned_process_tree,
+    spawn_owned_process,
+)
+from noxflow.adapters.media.ytdlp_command import ytdlp_command
 from noxflow.domain.errors import ValidationError
 from noxflow.domain.media import MediaError, MediaErrorCode, MediaFormat, VideoOutputPlan
 from noxflow.domain.sanitization import sanitize_technical_text
@@ -32,7 +38,7 @@ _PROGRESS_PREFIX = "noxflow-progress:"
 _PROGRESS_TEMPLATE = (
     "download:"
     + _PROGRESS_PREFIX
-    + "%(progress.downloaded_bytes)s|%(progress.total_bytes)s|"
+    + "%(info.format_id)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|"
     + "%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s"
 )
 _FORCE_KILL_SIGNAL = int(getattr(signal, "SIGKILL", 9))
@@ -252,6 +258,7 @@ class YtDlpMediaDownloader:
             max_stdout=MAX_DOWNLOAD_OUTPUT_BYTES,
             is_cancelled=is_cancelled,
             on_progress=on_progress,
+            progress_format_ids=format_ids,
         )
         if is_cancelled() or self._cancelled.is_set():
             raise MediaError(MediaErrorCode.CANCELLED, "Operação cancelada.")
@@ -267,16 +274,10 @@ class YtDlpMediaDownloader:
         max_stdout: int,
         is_cancelled: Callable[[], bool] | None = None,
         on_progress: Callable[[DownloadProgress], None] | None = None,
+        progress_format_ids: tuple[str, ...] = (),
     ) -> bytes:
         try:
-            process = subprocess.Popen(
-                args,
-                shell=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=False,
-                start_new_session=True,
-            )
+            process = spawn_owned_process(args)
         except FileNotFoundError as exc:
             raise MediaError(
                 MediaErrorCode.DOWNLOAD_FAILED,
@@ -301,11 +302,13 @@ class YtDlpMediaDownloader:
                 max_stdout=max_stdout,
                 is_cancelled=is_cancelled,
                 on_progress=on_progress,
+                progress_format_ids=progress_format_ids,
             )
         finally:
             with self._lock:
                 if self._process is process:
                     self._process = None
+            release_owned_process(process)
         if self._cancelled.is_set() or bool(is_cancelled and is_cancelled()):
             raise MediaError(MediaErrorCode.CANCELLED, "Operação cancelada.")
         if exceeded:
@@ -328,6 +331,7 @@ class YtDlpMediaDownloader:
         max_stdout: int,
         is_cancelled: Callable[[], bool] | None,
         on_progress: Callable[[DownloadProgress], None] | None,
+        progress_format_ids: tuple[str, ...],
     ) -> tuple[bytes, bytes, bool]:
         if process.stdout is None or process.stderr is None:
             _terminate_process(process)
@@ -335,14 +339,19 @@ class YtDlpMediaDownloader:
         stdout = bytearray()
         stderr = bytearray()
         exceeded = threading.Event()
+        progress_reporter = (
+            _DownloadProgressAggregator(progress_format_ids, on_progress).report
+            if on_progress is not None and progress_format_ids
+            else None
+        )
         stdout_reader = threading.Thread(
             target=_drain_stdout,
-            args=(process.stdout, stdout, max_stdout, exceeded, process, on_progress),
+            args=(process.stdout, stdout, max_stdout, exceeded, process, progress_reporter),
             name="noxflow-ytdlp-media-stdout",
         )
         stderr_reader = threading.Thread(
             target=_drain_bytes,
-            args=(process.stderr, stderr, MAX_STDERR_BYTES, on_progress),
+            args=(process.stderr, stderr, MAX_STDERR_BYTES, progress_reporter),
             name="noxflow-ytdlp-media-stderr",
         )
         stdout_reader.start()
@@ -377,9 +386,7 @@ class YtDlpMediaDownloader:
 
 def _base_args(socket_timeout_seconds: int, *, skip_download: bool = True) -> list[str]:
     args = [
-        sys.executable,
-        "-m",
-        "yt_dlp",
+        *ytdlp_command(),
         "--ignore-config",
         "--no-plugin-dirs",
         "--no-cache-dir",
@@ -491,13 +498,73 @@ def _find_exact_download(root: Path, video_id: str, format_id: str) -> Path:
     return candidate
 
 
+@dataclass(frozen=True, slots=True)
+class _ProgressSample:
+    format_id: str
+    progress: DownloadProgress
+
+
+class _DownloadProgressAggregator:
+    """Combine sequential yt-dlp stream phases into one monotonic byte count."""
+
+    def __init__(
+        self,
+        format_ids: tuple[str, ...],
+        callback: Callable[[DownloadProgress], None],
+    ) -> None:
+        self._format_ids = format_ids
+        self._callback = callback
+        self._downloaded = {format_id: 0 for format_id in format_ids}
+        self._totals: dict[str, int] = {}
+        self._last_reported = -1
+        self._lock = threading.Lock()
+
+    def report(self, sample: _ProgressSample) -> None:
+        if sample.format_id not in self._downloaded:
+            return
+        with self._lock:
+            previous = self._downloaded[sample.format_id]
+            if sample.progress.downloaded_bytes <= previous:
+                return
+            self._downloaded[sample.format_id] = sample.progress.downloaded_bytes
+            if sample.format_id not in self._totals and sample.progress.total_bytes is not None:
+                self._totals[sample.format_id] = max(
+                    sample.progress.downloaded_bytes, sample.progress.total_bytes
+                )
+            completed = sum(self._downloaded.values())
+            if completed <= self._last_reported:
+                return
+            self._last_reported = completed
+            total = (
+                sum(self._totals[format_id] for format_id in self._format_ids)
+                if len(self._totals) == len(self._format_ids)
+                else None
+            )
+            if total is not None:
+                total = max(total, completed)
+            speed = sample.progress.speed_bytes_per_second
+            eta = (
+                (total - completed) / speed
+                if total is not None and speed is not None and speed > 0
+                else None
+            )
+            progress = DownloadProgress(
+                downloaded_bytes=completed,
+                total_bytes=total,
+                speed_bytes_per_second=speed,
+                eta_seconds=eta,
+            )
+            with suppress(Exception):
+                self._callback(progress)
+
+
 def _drain_stdout(
     stream: BinaryIO,
     target: bytearray,
     limit: int,
     exceeded: threading.Event,
     process: subprocess.Popen[bytes],
-    on_progress: Callable[[DownloadProgress], None] | None,
+    on_progress: Callable[[_ProgressSample], None] | None,
 ) -> None:
     try:
         while line := stream.readline(64 * 1024):
@@ -521,7 +588,7 @@ def _drain_bytes(
     stream: BinaryIO,
     target: bytearray,
     limit: int,
-    on_progress: Callable[[DownloadProgress], None] | None,
+    on_progress: Callable[[_ProgressSample], None] | None,
 ) -> None:
     try:
         while chunk := stream.readline(64 * 1024):
@@ -537,7 +604,7 @@ def _drain_bytes(
         stream.close()
 
 
-def _parse_progress(line: bytes) -> DownloadProgress | None:
+def _parse_progress(line: bytes) -> _ProgressSample | None:
     try:
         value = line.decode("utf-8", errors="strict").strip()
     except UnicodeDecodeError:
@@ -545,18 +612,21 @@ def _parse_progress(line: bytes) -> DownloadProgress | None:
     if not value.startswith(_PROGRESS_PREFIX):
         return None
     fields = value.removeprefix(_PROGRESS_PREFIX).split("|")
-    if len(fields) != 5:
+    if len(fields) != 6 or not _FORMAT_ID.fullmatch(fields[0]):
         return None
-    downloaded = _progress_int(fields[0])
+    downloaded = _progress_int(fields[1])
     if downloaded is None:
         return None
-    exact_total = _progress_int(fields[1])
-    estimated_total = _progress_int(fields[2])
-    return DownloadProgress(
-        downloaded_bytes=downloaded,
-        total_bytes=exact_total or estimated_total,
-        speed_bytes_per_second=_progress_float(fields[3]),
-        eta_seconds=_progress_float(fields[4]),
+    exact_total = _progress_int(fields[2])
+    estimated_total = _progress_int(fields[3])
+    return _ProgressSample(
+        format_id=fields[0],
+        progress=DownloadProgress(
+            downloaded_bytes=downloaded,
+            total_bytes=exact_total or estimated_total,
+            speed_bytes_per_second=_progress_float(fields[4]),
+            eta_seconds=_progress_float(fields[5]),
+        ),
     )
 
 
@@ -610,13 +680,7 @@ def _kill_and_reap(process: subprocess.Popen[bytes]) -> None:
 
 
 def _signal_process_tree(process: subprocess.Popen[bytes], sig: int) -> None:
-    if process.poll() is not None:
-        return
-    if os.name == "posix":
-        with suppress(ProcessLookupError):
-            _kill_process_group(process.pid, sig)
-        return
-    process.kill()
+    signal_owned_process_tree(process, sig)
 
 
 def _kill_process_group(pid: int, sig: int) -> None:

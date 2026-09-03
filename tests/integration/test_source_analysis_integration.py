@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import os
 import threading
 import time
@@ -114,8 +115,7 @@ def test_cancel_escalates_when_process_ignores_sigterm(
     assert not _process_active(pid)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="prova específica do grupo de processos Linux")
-def test_source_cancel_terminates_dedicated_process_group(
+def test_source_cancel_terminates_owned_process_tree(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     fake_module = tmp_path / "yt_dlp.py"
@@ -152,6 +152,19 @@ def test_source_cancel_terminates_dedicated_process_group(
 
 
 def _process_active(pid: int) -> bool:
+    if os.name == "nt":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        exit_code = ctypes.c_ulong()
+        try:
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))) and (
+                exit_code.value == 259
+            )
+        finally:
+            kernel32.CloseHandle(handle)
     stat = Path(f"/proc/{pid}/stat")
     try:
         return stat.read_text(encoding="utf-8").split()[2] != "Z"

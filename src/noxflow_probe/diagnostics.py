@@ -18,7 +18,13 @@ def _binary_info(name: str) -> dict[str, JsonValue]:
         return result
     try:
         completed = subprocess.run(
-            [location, "-version"], capture_output=True, text=True, timeout=10, check=False
+            [location, "-version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
         result["error"] = str(error)

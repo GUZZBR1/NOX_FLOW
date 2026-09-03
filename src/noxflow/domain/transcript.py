@@ -206,6 +206,60 @@ def choose_default_track(tracks: Iterable[SubtitleTrack]) -> SubtitleTrack | Non
     return min(portuguese, key=_default_track_sort_key)
 
 
+def choose_preferred_track(
+    tracks: Iterable[SubtitleTrack],
+    *,
+    language_code: str,
+    preferred_track_type: TrackType,
+    allow_same_language_type_fallback: bool,
+) -> SubtitleTrack:
+    """Resolve a language preference without weakening exact track selection.
+
+    A generic Portuguese preference may select an available Portuguese variant.
+    A regional Portuguese preference may fall back to generic ``pt``. The
+    returned track always retains the actual language tag discovered remotely.
+    """
+    available = tuple(tracks)
+    if not available:
+        raise TranscriptError(
+            TranscriptErrorCode.NO_SUBTITLES,
+            "Nenhuma transcrição disponível para este vídeo.",
+        )
+    ranked = [
+        (rank, track)
+        for track in available
+        if (rank := _language_preference_rank(language_code, track.language_code)) is not None
+    ]
+    if not ranked:
+        names = ", ".join(dict.fromkeys(track.language_name for track in available))
+        raise TranscriptError(
+            TranscriptErrorCode.LANGUAGE_UNAVAILABLE,
+            f"O idioma solicitado não está disponível. Idiomas disponíveis: {names}.",
+        )
+    selected_language = min(
+        ranked,
+        key=lambda item: (
+            item[0],
+            _language_key(item[1].language_code),
+            0 if item[1].track_type is TrackType.MANUAL else 1,
+            item[1].source_reference,
+        ),
+    )[1].language_code
+    try:
+        return choose_track(
+            available,
+            language_code=selected_language,
+            track_type=preferred_track_type,
+        )
+    except TranscriptError as error:
+        if (
+            error.code is not TranscriptErrorCode.TRACK_UNAVAILABLE
+            or not allow_same_language_type_fallback
+        ):
+            raise
+    return choose_track(available, language_code=selected_language)
+
+
 def choose_track(
     tracks: Iterable[SubtitleTrack],
     *,
@@ -314,8 +368,32 @@ def _language_key(value: str) -> str:
 
 
 def _portuguese_rank(value: str) -> int | None:
-    ranks = {"pt-br": 0, "pt-pt": 1, "pt": 2}
-    return ranks.get(_language_key(value))
+    key = _language_key(value)
+    if key == "pt-br":
+        return 0
+    if key == "pt":
+        return 1
+    if key.startswith("pt-"):
+        return 2
+    return None
+
+
+def _language_preference_rank(preference: str, candidate: str) -> int | None:
+    requested = _language_key(preference)
+    available = _language_key(candidate)
+    if requested == "pt":
+        if available == "pt-br":
+            return 0
+        if available == "pt":
+            return 1
+        if available.startswith("pt-"):
+            return 2
+        return None
+    if available == requested:
+        return 0
+    if requested.startswith("pt-") and available == "pt":
+        return 1
+    return None
 
 
 def _track_sort_key(track: SubtitleTrack) -> tuple[str, int, str, str]:

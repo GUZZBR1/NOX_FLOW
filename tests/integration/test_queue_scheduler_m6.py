@@ -23,6 +23,7 @@ from noxflow.domain.queue import (
     QueueErrorCode,
     ResourceClass,
 )
+from noxflow.ports.queue import AttemptState
 
 NOW = datetime(2026, 8, 12, 12, tzinfo=UTC)
 
@@ -361,3 +362,20 @@ def test_shutdown_is_bounded_and_persists_uncooperative_work_as_interrupted(
     executor.release.set()
     wait_until(lambda: value.snapshot().active_workers == 0)
     gateway.close()
+
+
+def test_shutdown_classifies_cooperative_cancellation_as_interrupted(tmp_path: Path) -> None:
+    gateway = SqliteDatabaseGateway(tmp_path / "shutdown-cooperative.sqlite3")
+    gateway.migrate()
+    [item] = enqueue(gateway, 1)
+    executor = CancellationExecutor()
+    value = scheduler(gateway, executor, limit=1)
+    try:
+        value.start()
+        assert executor.started.wait(timeout=2)
+        assert value.shutdown(timeout_seconds=2)
+        record = gateway.get_task(item.id)
+        assert record is not None and record.task.state is ArtifactTaskState.INTERRUPTED
+        assert gateway.list_attempts(item.id)[0].state is AttemptState.INTERRUPTED
+    finally:
+        gateway.close()

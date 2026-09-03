@@ -21,13 +21,17 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import threading
 from collections.abc import Callable
-from contextlib import suppress
 from datetime import date
 from typing import IO, Any
 
+from noxflow.adapters.media.owned_subprocess import (
+    release_owned_process,
+    signal_owned_process_tree,
+    spawn_owned_process,
+)
+from noxflow.adapters.media.ytdlp_command import ytdlp_command
 from noxflow.domain.sanitization import sanitize_technical_text
 from noxflow.domain.source import (
     LocalItemState,
@@ -97,9 +101,7 @@ class YtDlpSourceAnalyzer:
         is_cancelled: Callable[[], bool],
     ) -> None:
         args = [
-            sys.executable,
-            "-m",
-            "yt_dlp",
+            *ytdlp_command(),
             "--ignore-config",
             "--no-plugin-dirs",
             "--no-cache-dir",
@@ -114,14 +116,7 @@ class YtDlpSourceAnalyzer:
             source.canonical_url,
         ]
         try:
-            process = subprocess.Popen(
-                args,
-                shell=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=False,
-                start_new_session=True,
-            )
+            process = spawn_owned_process(args)
         except FileNotFoundError as exc:
             raise SourceAnalysisError(
                 SourceAnalysisErrorCode.TOOL_MISSING,
@@ -157,6 +152,8 @@ class YtDlpSourceAnalyzer:
         finally:
             with self._lock:
                 self._process = None
+            if "process" in locals():
+                release_owned_process(process)
 
     # ------------------------------------------------------------------
     # Internal streaming
@@ -458,13 +455,7 @@ def _classify_failure(detail: str) -> tuple[SourceAnalysisErrorCode, str]:
 
 
 def _signal_process_tree(process: subprocess.Popen[bytes], sig: int) -> None:
-    pid = getattr(process, "pid", None)
-    if os.name == "posix" and isinstance(pid, int):
-        with suppress(ProcessLookupError):
-            _kill_process_group(pid, sig)
-        return
-    if process.poll() is None:
-        process.kill()
+    signal_owned_process_tree(process, sig)
 
 
 def _kill_process_group(pid: int, sig: int) -> None:

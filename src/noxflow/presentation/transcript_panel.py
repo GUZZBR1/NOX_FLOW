@@ -6,7 +6,7 @@ from contextlib import suppress
 from enum import StrEnum
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QShowEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -19,10 +19,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from noxflow.application.transcripts import (
-    BatchTranscriptPolicy,
-    TranscriptResult,
-)
+from noxflow.application.review_intent import ReviewIntent, single_transcript_intent
+from noxflow.application.transcripts import BatchTranscriptPolicy
+from noxflow.config.models import AppConfig
 from noxflow.domain.source import SourceItem
 from noxflow.domain.transcript import (
     SubtitleTrack,
@@ -33,30 +32,22 @@ from noxflow.domain.transcript import (
 )
 from noxflow.domain.video import VideoMetadata
 from noxflow.presentation.async_action import AsyncAction
+from noxflow.presentation.review_dialog import confirm_review
+from noxflow.presentation.theme import icon as themed_icon
 
 _LOG = logging.getLogger(__name__)
 
 DiscoverOperation = Callable[[str, str], Sequence[SubtitleTrack]]
-GenerateOperation = Callable[[str, str, SubtitleTrack, TranscriptFormat], object]
-BatchOperation = Callable[
-    [
-        Sequence[tuple[str, str]],
-        BatchTranscriptPolicy,
-        Callable[[TranscriptResult, int, int], None],
-    ],
-    Sequence[TranscriptResult],
-]
 SelectedItemsProvider = Callable[[], Sequence[SourceItem]]
 EnqueueTranscriptOperation = Callable[[str, str, SubtitleTrack, TranscriptFormat], object]
 EnqueueTranscriptBatchOperation = Callable[[Sequence[SourceItem], BatchTranscriptPolicy], object]
+EnqueueReviewOperation = Callable[[ReviewIntent], object]
 
 
 class TranscriptPanelState(StrEnum):
     IDLE = "idle"
     DISCOVERING = "discovering"
     READY = "ready"
-    GENERATING = "generating"
-    BATCH = "batch"
     CANCELLING = "cancelling"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -66,7 +57,6 @@ class TranscriptPanelState(StrEnum):
 class _TranscriptWorker(QObject):
     completed = Signal(object, int, str)
     failed = Signal(object, int)
-    progress = Signal(int, int, str, int)
     finished = Signal()
 
     def __init__(
@@ -75,48 +65,22 @@ class _TranscriptWorker(QObject):
         kind: str,
         prepare: Callable[[], None],
         discover: DiscoverOperation,
-        generate: GenerateOperation,
-        generate_batch: BatchOperation | None,
         generation: int,
         video: tuple[str, str] | None = None,
-        track: SubtitleTrack | None = None,
-        output_format: TranscriptFormat | None = None,
-        items: Sequence[SourceItem] = (),
-        batch_policy: BatchTranscriptPolicy | None = None,
     ) -> None:
         super().__init__()
         self._kind = kind
         self._prepare = prepare
         self._discover = discover
-        self._generate = generate
-        self._generate_batch = generate_batch
         self._generation = generation
         self._video = video
-        self._track = track
-        self._format = output_format
-        self._items = tuple(items)
-        self._batch_policy = batch_policy
 
     @Slot()
     def run(self) -> None:
         try:
             self._prepare()
-            result: object
-            if self._kind == "discover":
-                assert self._video is not None
-                result = tuple(self._discover(*self._video))
-            elif self._kind == "generate":
-                assert self._video is not None
-                assert self._track is not None
-                assert self._format is not None
-                result = self._generate(
-                    *self._video,
-                    self._track,
-                    self._format,
-                )
-            else:
-                assert self._batch_policy is not None
-                result = self._run_batch(self._batch_policy)
+            assert self._kind == "discover" and self._video is not None
+            result = tuple(self._discover(*self._video))
             self.completed.emit(result, self._generation, self._kind)
         except TranscriptError as exc:
             if getattr(exc, "technical_detail", None):
@@ -128,73 +92,34 @@ class _TranscriptWorker(QObject):
         finally:
             self.finished.emit()
 
-    def _run_batch(self, policy: BatchTranscriptPolicy) -> tuple[str, ...]:
-        if self._generate_batch is not None:
-            videos = tuple((item.video_id, item.title) for item in self._items)
-
-            def report(result: TranscriptResult, current: int, total: int) -> None:
-                self.progress.emit(
-                    current,
-                    total,
-                    f"{result.title}: {_format_result(result)}",
-                    self._generation,
-                )
-
-            results = self._generate_batch(videos, policy, report)
-            return tuple(f"{result.title}: {_format_result(result)}" for result in results)
-
-        lines: list[str] = []
-        total = len(self._items)
-        for index, item in enumerate(self._items, start=1):
-            try:
-                tracks = tuple(self._discover(item.video_id, item.title))
-                track = choose_default_track(tracks)
-                if track is None:
-                    line = f"{item.title}: sem legenda em português"
-                else:
-                    value = self._generate(
-                        item.video_id,
-                        item.title,
-                        track,
-                        policy.format,
-                    )
-                    line = f"{item.title}: {_format_result(value)}"
-            except TranscriptError as error:
-                line = f"{item.title}: {error.user_message}"
-            lines.append(line)
-            self.progress.emit(index, total, line, self._generation)
-        return tuple(lines)
-
 
 class TranscriptPanel(QWidget):
     state_changed = Signal(object)
     discovery_completed = Signal(object)
-    generation_completed = Signal(object)
     shutdown_completed = Signal()
 
     def __init__(
         self,
         discover: DiscoverOperation | None = None,
-        generate: GenerateOperation | None = None,
-        generate_batch: BatchOperation | None = None,
         cancel: Callable[[], None] | None = None,
         prepare: Callable[[], None] | None = None,
         selected_items: SelectedItemsProvider | None = None,
         enqueue_transcript: EnqueueTranscriptOperation | None = None,
         enqueue_transcript_batch: EnqueueTranscriptBatchOperation | None = None,
+        enqueue_review: EnqueueReviewOperation | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("transcriptPanel")
         self._discover = discover
-        self._generate = generate
-        self._generate_batch = generate_batch
         self._cancel = cancel or (lambda: None)
         self._prepare = prepare or (lambda: None)
         self._selected_items = selected_items or (lambda: ())
         self._enqueue_transcript = enqueue_transcript
         self._enqueue_transcript_batch = enqueue_transcript_batch
+        self._enqueue_review = enqueue_review
         self._video: tuple[str, str] | None = None
+        self._pending_video: tuple[str, str] | None = None
         self._tracks: tuple[SubtitleTrack, ...] = ()
         self._thread: QThread | None = None
         self._worker: _TranscriptWorker | None = None
@@ -210,10 +135,11 @@ class TranscriptPanel(QWidget):
         self.discover_button = QPushButton("Buscar legendas")
         self.discover_button.setObjectName("discoverTranscripts")
         self.discover_button.setAccessibleName("Buscar legendas existentes")
+        self.discover_button.setIcon(themed_icon("ri.search-line"))
         self.track_combo = QComboBox()
         self.track_combo.setObjectName("transcriptTrack")
-        self.track_combo.setAccessibleName("Legenda manual ou automática")
-        self.track_combo.setPlaceholderText("Escolha uma legenda")
+        self.track_combo.setAccessibleName("Idioma e faixa de legenda disponível")
+        self.track_combo.setPlaceholderText("Selecionar automaticamente")
         self.format_combo = QComboBox()
         self.format_combo.setObjectName("transcriptFormat")
         self.format_combo.setAccessibleName("Formato da transcrição")
@@ -222,22 +148,25 @@ class TranscriptPanel(QWidget):
         self.batch_language_input = QLineEdit()
         self.batch_language_input.setObjectName("transcriptBatchLanguage")
         self.batch_language_input.setPlaceholderText("vazio = preferir português; ex.: pt-BR, en")
+        self.language_combo = QComboBox()
+        self.language_combo.setObjectName("transcriptLanguage")
+        self.language_combo.setAccessibleName("Idioma da legenda")
+        self.language_combo.addItem("Automático — preferir português", None)
+        self.language_combo.addItem("Todos os idiomas disponíveis", "__all__")
         self.batch_track_policy = QComboBox()
         self.batch_track_policy.setObjectName("transcriptBatchTrackPolicy")
         for label, track_policy in _batch_track_options():
             self.batch_track_policy.addItem(label, track_policy)
-        self.generate_button = QPushButton("Gerar transcrição")
-        self.generate_button.setObjectName("generateTranscript")
-        self.batch_button = QPushButton("Gerar para selecionados")
-        self.batch_button.setObjectName("generateSelectedTranscripts")
-        self.enqueue_button = QPushButton("Adicionar transcrição à fila")
+        self.enqueue_button = QPushButton("Adicionar à fila")
         self.enqueue_button.setObjectName("enqueueTranscript")
-        self.enqueue_batch_button = QPushButton("Adicionar selecionados à fila")
-        self.enqueue_batch_button.setObjectName("enqueueSelectedTranscripts")
+        self.enqueue_button.setProperty("primary", True)
+        self.enqueue_button.setIcon(themed_icon("ri.add-line", on_accent=True))
         self.cancel_button = QPushButton("Cancelar")
         self.cancel_button.setObjectName("cancelTranscripts")
+        self.cancel_button.setIcon(themed_icon("ri.close-line"))
         self.new_button = QPushButton("Nova operação")
         self.new_button.setObjectName("newTranscriptOperation")
+        self.new_button.setIcon(themed_icon("ri.refresh-line"))
         self.status_label = QLabel("Analise um vídeo ou selecione itens na origem.")
         self.status_label.setObjectName("transcriptStatus")
         self.status_label.setWordWrap(True)
@@ -250,18 +179,15 @@ class TranscriptPanel(QWidget):
 
         form = QFormLayout()
         form.addRow("Vídeo", self.video_label)
-        form.addRow("Legenda", self.track_combo)
+        form.addRow("Legenda disponível", self.track_combo)
         form.addRow("Formato", self.format_combo)
-        form.addRow("Idioma do lote", self.batch_language_input)
-        form.addRow("Tipo no lote", self.batch_track_policy)
+        form.addRow("Fonte da legenda", self.batch_track_policy)
+        form.addRow("Idioma", self.language_combo)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         for widget in (
             self.discover_button,
-            self.generate_button,
-            self.batch_button,
             self.enqueue_button,
-            self.enqueue_batch_button,
             self.cancel_button,
             self.new_button,
             self.status_label,
@@ -271,17 +197,18 @@ class TranscriptPanel(QWidget):
             layout.addWidget(widget)
 
         self.discover_button.clicked.connect(self.start_discovery)
-        self.generate_button.clicked.connect(self.start_generation)
-        self.batch_button.clicked.connect(self.start_batch)
-        self.enqueue_button.clicked.connect(self.enqueue_individual)
-        self.enqueue_batch_button.clicked.connect(self.enqueue_selected)
+        self.enqueue_button.clicked.connect(self.enqueue_current)
         self.cancel_button.clicked.connect(self.cancel_operation)
         self.new_button.clicked.connect(self.clear_operation)
         self.track_combo.currentIndexChanged.connect(self._apply_controls)
+        self.language_combo.currentIndexChanged.connect(self._language_changed)
         self._apply_controls()
         self._submission.completed.connect(self._submission_completed)
         self._submission.failed.connect(self._submission_failed)
         self._submission.finished.connect(self._submission_finished)
+        self.batch_language_input.hide()
+        self.cancel_button.hide()
+        self.results.setMaximumHeight(160)
 
     @Slot(object)
     def set_video(self, metadata: object) -> None:
@@ -290,8 +217,14 @@ class TranscriptPanel(QWidget):
         self.set_video_context(metadata.video_id, metadata.title)
 
     def set_video_context(self, video_id: str, title: str) -> None:
-        if self._is_running():
+        if self.is_busy():
+            self._pending_video = (video_id, title)
+            self.cancel_operation()
             return
+        self._apply_video_context(video_id, title)
+
+    def _apply_video_context(self, video_id: str, title: str) -> None:
+        self._pending_video = None
         self._generation += 1
         self._video = (video_id, title)
         self._tracks = ()
@@ -299,6 +232,28 @@ class TranscriptPanel(QWidget):
         self.video_label.setText(f"{title} ({video_id})")
         self.status_label.setText("Vídeo pronto para buscar legendas.")
         self._set_state(TranscriptPanelState.IDLE)
+
+    def apply_defaults(self, config: AppConfig) -> bool:
+        if self.is_busy():
+            return False
+        format_index = self.format_combo.findData(config.default_transcript_format.value)
+        if format_index >= 0:
+            self.format_combo.setCurrentIndex(format_index)
+        self.batch_language_input.setText(config.default_subtitle_language)
+        language_index = self.language_combo.findData(config.default_subtitle_language)
+        if language_index >= 0:
+            self.language_combo.setCurrentIndex(language_index)
+        policy = (config.default_subtitle_track_type, config.allow_subtitle_type_fallback)
+        policy_index = self.batch_track_policy.findData(policy)
+        if policy_index >= 0:
+            self.batch_track_policy.setCurrentIndex(policy_index)
+        return True
+
+    def refresh_actions(self) -> None:
+        self._apply_controls()
+
+    def is_busy(self) -> bool:
+        return self._is_running() or self._submission.running
 
     @Slot()
     def start_discovery(self) -> None:
@@ -311,76 +266,47 @@ class TranscriptPanel(QWidget):
         self._set_state(TranscriptPanelState.DISCOVERING)
 
     @Slot()
-    def start_generation(self) -> None:
-        if self._is_running() or self._generate is None or self._video is None:
-            return
-        track = self.track_combo.currentData()
-        output_format = _selected_format(self.format_combo.currentData())
-        if not isinstance(track, SubtitleTrack):
-            self._fail_locally("Escolha explicitamente uma legenda disponível.")
-            return
-        if output_format is None:
-            self._fail_locally("Escolha um formato de saída.")
-            return
-        self.results.clear()
-        self._start_worker(
-            kind="generate",
-            video=self._video,
-            track=track,
-            output_format=output_format,
-        )
-        self._set_state(TranscriptPanelState.GENERATING)
-
-    @Slot()
-    def start_batch(self) -> None:
-        if self._is_running() or self._discover is None or self._generate is None:
-            return
-        items = tuple(self._selected_items())
-        if not items:
-            self._fail_locally("Não há vídeos selecionados na análise de origem.")
-            return
-        output_format = _selected_format(self.format_combo.currentData())
-        if output_format is None:
-            self._fail_locally("Escolha um formato de saída.")
-            return
-        self.results.clear()
-        self.progress.setRange(0, len(items))
-        self.progress.setValue(0)
-        track_policy = self.batch_track_policy.currentData()
-        if (
-            not isinstance(track_policy, tuple)
-            or len(track_policy) != 2
-            or not isinstance(track_policy[0], TrackType)
-            or not isinstance(track_policy[1], bool)
-        ):
-            self._fail_locally("Escolha uma política de faixa para o lote.")
-            return
-        language_code = self.batch_language_input.text().strip() or None
-        policy = BatchTranscriptPolicy(
-            format=output_format,
-            language_code=language_code,
-            preferred_track_type=track_policy[0],
-            allow_same_language_type_fallback=track_policy[1],
-        )
-        self._start_worker(kind="batch", items=items, batch_policy=policy)
-        self._set_state(TranscriptPanelState.BATCH)
-
-    @Slot()
     def enqueue_individual(self) -> None:
-        if self._is_busy() or self._video is None or self._enqueue_transcript is None:
+        if (
+            self._is_busy()
+            or self._video is None
+            or (self._enqueue_review is None and self._enqueue_transcript is None)
+        ):
             return
         track = self.track_combo.currentData()
         output_format = _selected_format(self.format_combo.currentData())
         if not isinstance(track, SubtitleTrack) or output_format is None:
             self._fail_locally("Escolha uma legenda e um formato de saída.")
             return
-        enqueue = self._enqueue_transcript
         video = self._video
-        assert enqueue is not None and video is not None
+        assert video is not None
+        if not confirm_review(
+            self,
+            [
+                ("Legenda", self.track_combo.currentText()),
+                ("Formato", self.format_combo.currentText()),
+            ],
+            intro=video[1],
+        ):
+            return
         self.status_label.setText("Adicionando o Job à fila…")
         self._submission_expected_count = 1
-        self._submission.start(lambda: enqueue(*video, track, output_format))
+
+        def submit() -> object:
+            if self._enqueue_review is not None:
+                return self._enqueue_review(single_transcript_intent(*video, track, output_format))
+            assert self._enqueue_transcript is not None
+            return self._enqueue_transcript(*video, track, output_format)
+
+        self._submission.start(submit)
         self._apply_controls()
+
+    @Slot()
+    def enqueue_current(self) -> None:
+        if tuple(self._selected_items()):
+            self.enqueue_selected()
+        else:
+            self.enqueue_individual()
 
     @Slot()
     def enqueue_selected(self) -> None:
@@ -401,14 +327,42 @@ class TranscriptPanel(QWidget):
         ):
             self._fail_locally("Escolha formato e política de faixa válidos.")
             return
-        policy = BatchTranscriptPolicy(
-            output_format,
-            self.batch_language_input.text().strip() or None,
-            track_policy[0],
-            track_policy[1],
+        language = self.language_combo.currentData()
+        language_mode = None
+        if language == "__all__":
+            from noxflow.application.transcripts import BatchLanguageMode
+
+            language = None
+            language_mode = BatchLanguageMode.ALL
+        self.batch_language_input.setText(language or "")
+        policy = (
+            BatchTranscriptPolicy(
+                format=output_format,
+                language_code=language,
+                preferred_track_type=track_policy[0],
+                allow_same_language_type_fallback=track_policy[1],
+                language_mode=language_mode,
+            )
+            if language_mode is not None
+            else BatchTranscriptPolicy(
+                format=output_format,
+                language_code=language,
+                preferred_track_type=track_policy[0],
+                allow_same_language_type_fallback=track_policy[1],
+            )
         )
         enqueue_batch = self._enqueue_transcript_batch
         assert enqueue_batch is not None
+        if not confirm_review(
+            self,
+            [
+                ("Fonte da legenda", self.batch_track_policy.currentText()),
+                ("Idioma", self.language_combo.currentText()),
+                ("Formato", self.format_combo.currentText()),
+            ],
+            intro=f"{len(items)} vídeo(s) selecionado(s)",
+        ):
+            return
         self.status_label.setText(
             f"Adição assíncrona de {len(items)} Job(s) iniciada; acompanhe na aba Fila."
         )
@@ -431,6 +385,7 @@ class TranscriptPanel(QWidget):
 
     @Slot()
     def _submission_finished(self) -> None:
+        self._apply_pending_video()
         self._apply_controls()
         self.shutdown_completed.emit()
         if self._close_after_shutdown:
@@ -468,8 +423,6 @@ class TranscriptPanel(QWidget):
                 worker.completed.disconnect(self._complete)
             with suppress(RuntimeError):
                 worker.failed.disconnect(self._fail)
-            with suppress(RuntimeError):
-                worker.progress.disconnect(self._progress)
         thread.requestInterruption()
         thread.quit()
         return False
@@ -479,10 +432,6 @@ class TranscriptPanel(QWidget):
         *,
         kind: str,
         video: tuple[str, str] | None = None,
-        track: SubtitleTrack | None = None,
-        output_format: TranscriptFormat | None = None,
-        items: Sequence[SourceItem] = (),
-        batch_policy: BatchTranscriptPolicy | None = None,
     ) -> None:
         self._generation += 1
         generation = self._generation
@@ -491,21 +440,14 @@ class TranscriptPanel(QWidget):
             kind=kind,
             prepare=self._prepare,
             discover=self._discover or _unavailable_discovery,
-            generate=self._generate or _unavailable_generation,
-            generate_batch=self._generate_batch,
             generation=generation,
             video=video,
-            track=track,
-            output_format=output_format,
-            items=items,
-            batch_policy=batch_policy,
         )
         worker.moveToThread(thread)
         thread.setProperty("transcriptGeneration", generation)
         thread.started.connect(worker.run)
         worker.completed.connect(self._complete)
         worker.failed.connect(self._fail)
-        worker.progress.connect(self._progress)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(self._thread_done)
@@ -532,18 +474,6 @@ class TranscriptPanel(QWidget):
                 self.status_label.setText("Este vídeo não possui legendas disponíveis.")
                 self._set_state(TranscriptPanelState.COMPLETED)
             return
-        if kind == "batch":
-            if not isinstance(value, (tuple, list)):
-                self._fail(None, generation)
-                return
-            lines = tuple(str(line) for line in value)
-            self.results.setPlainText("\n".join(lines))
-            self.status_label.setText(f"Lote concluído: {len(lines)} vídeo(s) processado(s).")
-        else:
-            self.results.setPlainText(_format_result(value))
-            self.status_label.setText("Transcrição concluída.")
-        self._set_state(TranscriptPanelState.COMPLETED)
-        self.generation_completed.emit(value)
 
     @Slot(object, int)
     def _fail(self, error: object, generation: int) -> None:
@@ -557,19 +487,27 @@ class TranscriptPanel(QWidget):
         self.status_label.setText(message)
         self._set_state(TranscriptPanelState.FAILED)
 
-    @Slot(int, int, str, int)
-    def _progress(self, current: int, total: int, line: str, generation: int) -> None:
-        if generation != self._generation or self.state is TranscriptPanelState.CANCELLING:
-            return
-        self.progress.setRange(0, total)
-        self.progress.setValue(current)
-        self.status_label.setText(f"Processando lote: {current}/{total}")
-        self.results.appendPlainText(line)
-
     def _show_tracks(self, tracks: Sequence[SubtitleTrack]) -> None:
         self.track_combo.clear()
+        configured_language = self.batch_language_input.text().strip() or None
+        selected_language = configured_language or self.language_combo.currentData()
+        self.language_combo.blockSignals(True)
+        while self.language_combo.count() > 2:
+            self.language_combo.removeItem(2)
+        languages: dict[str, str] = {}
         for track in tracks:
             self.track_combo.addItem(_format_track(track), track)
+            languages.setdefault(track.language_code, track.language_name)
+        for code, name in sorted(languages.items(), key=lambda item: item[1].casefold()):
+            self.language_combo.addItem(_format_language(name, code), code)
+        if configured_language and configured_language not in languages:
+            self.language_combo.addItem(
+                f"{configured_language} — preferência configurada; indisponível neste vídeo",
+                configured_language,
+            )
+        index = self.language_combo.findData(selected_language)
+        self.language_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.language_combo.blockSignals(False)
         default = choose_default_track(tracks)
         if default is None:
             self.track_combo.setCurrentIndex(-1)
@@ -603,21 +541,22 @@ class TranscriptPanel(QWidget):
             self._set_state(TranscriptPanelState.CANCELLED)
         else:
             self._apply_controls()
+        self._apply_pending_video()
         self.shutdown_completed.emit()
         if self._close_after_shutdown:
             self._close_after_shutdown = False
             QTimer.singleShot(0, self.close)
+
+    def _apply_pending_video(self) -> None:
+        pending = self._pending_video
+        if pending is not None and not self.is_busy():
+            self._apply_video_context(*pending)
 
     def _set_state(self, state: TranscriptPanelState) -> None:
         self.state = state
         if state is TranscriptPanelState.DISCOVERING:
             self.status_label.setText("Buscando legendas disponíveis…")
             self.progress.setRange(0, 0)
-        elif state is TranscriptPanelState.GENERATING:
-            self.status_label.setText("Obtendo e gerando transcrição…")
-            self.progress.setRange(0, 0)
-        elif state is TranscriptPanelState.BATCH:
-            self.status_label.setText("Processando lote sequencial…")
         elif state is TranscriptPanelState.CANCELLING:
             self.status_label.setText("Cancelando operação…")
         self._apply_controls()
@@ -626,8 +565,6 @@ class TranscriptPanel(QWidget):
     def _apply_controls(self, *_args: object) -> None:
         active = self._submission.running or self.state in {
             TranscriptPanelState.DISCOVERING,
-            TranscriptPanelState.GENERATING,
-            TranscriptPanelState.BATCH,
             TranscriptPanelState.CANCELLING,
         }
         self.discover_button.setEnabled(
@@ -636,35 +573,52 @@ class TranscriptPanel(QWidget):
         self.track_combo.setEnabled(not active and bool(self._tracks))
         self.format_combo.setEnabled(not active)
         self.batch_language_input.setEnabled(not active)
+        self.language_combo.setEnabled(not active)
         self.batch_track_policy.setEnabled(not active)
-        self.generate_button.setEnabled(
-            not active
-            and self._generate is not None
-            and isinstance(self.track_combo.currentData(), SubtitleTrack)
+        selected_count = len(tuple(self._selected_items()))
+        self.enqueue_button.setText(
+            f"Adicionar {selected_count} itens à fila" if selected_count > 1 else "Adicionar à fila"
         )
-        self.batch_button.setEnabled(
-            not active and self._discover is not None and self._generate is not None
-        )
-        self.enqueue_button.setEnabled(
-            not active
-            and self._enqueue_transcript is not None
+        can_enqueue_individual = (
+            (self._enqueue_review is not None or self._enqueue_transcript is not None)
             and self._video is not None
             and isinstance(self.track_combo.currentData(), SubtitleTrack)
         )
-        self.enqueue_batch_button.setEnabled(
-            not active and self._enqueue_transcript_batch is not None
+        can_enqueue_selected = selected_count > 0 and self._enqueue_transcript_batch is not None
+        self.enqueue_button.setEnabled(
+            not active and (can_enqueue_selected or can_enqueue_individual)
         )
-        self.cancel_button.setEnabled(
+        cancellable = (
             self.state
             in {
                 TranscriptPanelState.DISCOVERING,
-                TranscriptPanelState.GENERATING,
-                TranscriptPanelState.BATCH,
             }
             and self._is_running()
         )
+        self.cancel_button.setVisible(cancellable)
+        self.cancel_button.setEnabled(cancellable)
         self.new_button.setEnabled(not active)
         self.progress.setVisible(active or self.state is TranscriptPanelState.COMPLETED)
+
+    @Slot()
+    def _language_changed(self) -> None:
+        language = self.language_combo.currentData()
+        if isinstance(language, str) and language != "__all__":
+            for index in range(self.track_combo.count()):
+                track = self.track_combo.itemData(index)
+                if isinstance(track, SubtitleTrack) and track.language_code == language:
+                    self.track_combo.setCurrentIndex(index)
+                    break
+        self.batch_language_input.setText(
+            language if isinstance(language, str) and language != "__all__" else ""
+        )
+        self._apply_controls()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._apply_controls()
+        if self._video is None and not tuple(self._selected_items()):
+            self.status_label.setText("Selecione pelo menos um item ou analise um vídeo.")
 
     def _is_running(self) -> bool:
         return self._thread is not None and self._thread.isRunning()
@@ -716,37 +670,11 @@ def _format_track(track: SubtitleTrack) -> str:
     return f"{language_name} ({track.language_code}) — {kind_label}"
 
 
-def _format_result(value: object) -> str:
-    error = getattr(value, "error", None)
-    if isinstance(error, TranscriptError):
-        return error.user_message
-    path = getattr(value, "relative_path", None)
-    if path is not None:
-        state = getattr(value, "state", None)
-        reused = " (já existente)" if getattr(state, "value", state) == "duplicate" else ""
-        return f"{path}{reused}"
-    state = getattr(value, "state", None)
-    state_value = getattr(state, "value", state)
-    labels = {
-        "cancelled": "cancelada",
-        "no_subtitles": "nenhuma transcrição disponível",
-        "failed": "falhou",
-        "completed": "concluída",
-        "duplicate": "já existente",
-    }
-    if state_value in labels:
-        return labels[state_value]
-    return str(value)
+def _format_language(language_name: str, language_code: str) -> str:
+    if language_name.casefold() == language_code.casefold():
+        return language_code
+    return f"{language_name} — {language_code}"
 
 
 def _unavailable_discovery(_video_id: str, _title: str) -> Sequence[SubtitleTrack]:
     raise RuntimeError("Descoberta indisponível")
-
-
-def _unavailable_generation(
-    _video_id: str,
-    _title: str,
-    _track: SubtitleTrack,
-    _output_format: TranscriptFormat,
-) -> object:
-    raise RuntimeError("Geração indisponível")

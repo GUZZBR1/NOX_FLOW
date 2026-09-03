@@ -17,7 +17,7 @@ from contextlib import suppress
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QHBoxLayout,
+    QGridLayout,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from noxflow.domain.selection import SelectionModel
+from noxflow.presentation.theme import icon as themed_icon
 
 
 class SourceSelectionBar(QWidget):
@@ -60,33 +61,44 @@ class SourceSelectionBar(QWidget):
 
         self.select_visible_button = QPushButton("Selecionar tudo visível")
         self.select_visible_button.setObjectName("selectAllVisible")
+        self.select_visible_button.setIcon(themed_icon("ri.checkbox-multiple-line"))
         self.select_source_button = QPushButton("Selecionar toda a origem")
         self.select_source_button.setObjectName("selectAllSource")
+        self.select_source_button.setIcon(themed_icon("ri.checkbox-circle-line"))
         self.clear_button = QPushButton("Desmarcar tudo")
         self.clear_button.setObjectName("clearAllSelection")
+        self.clear_button.setIcon(themed_icon("ri.close-circle-line"))
         self.clear_visible_button = QPushButton("Desmarcar visíveis")
         self.clear_visible_button.setObjectName("clearVisibleSelection")
+        self.clear_visible_button.setIcon(themed_icon("ri.close-line"))
 
-        left = QHBoxLayout()
+        left = QGridLayout()
         left.setContentsMargins(0, 0, 0, 0)
-        for label in (
-            self.analyzed_label,
-            self.visible_label,
-            self.visible_selected_label,
-            self.total_selected_label,
+        for index, label in enumerate(
+            (
+                self.analyzed_label,
+                self.visible_label,
+                self.visible_selected_label,
+                self.total_selected_label,
+            )
         ):
-            left.addWidget(label)
-        left.addStretch(1)
+            left.addWidget(label, index // 2, index % 2)
+        left.setColumnStretch(0, 1)
+        left.setColumnStretch(1, 1)
 
-        right = QHBoxLayout()
+        right = QGridLayout()
         right.setContentsMargins(0, 0, 0, 0)
-        for btn in (
-            self.select_visible_button,
-            self.select_source_button,
-            self.clear_visible_button,
-            self.clear_button,
+        for index, btn in enumerate(
+            (
+                self.select_visible_button,
+                self.select_source_button,
+                self.clear_visible_button,
+                self.clear_button,
+            )
         ):
-            right.addWidget(btn)
+            right.addWidget(btn, index // 2, index % 2)
+        right.setColumnStretch(0, 1)
+        right.setColumnStretch(1, 1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)

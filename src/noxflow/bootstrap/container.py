@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QUrl, Signal, Slot
@@ -9,6 +9,7 @@ from PySide6.QtGui import QDesktopServices
 from noxflow.adapters.database.gateway import SqliteDatabaseGateway
 from noxflow.adapters.diagnostics.system import SystemDiagnosticCollector
 from noxflow.adapters.filesystem.config_store import JsonConfigurationStore
+from noxflow.adapters.filesystem.instance_lock import InstanceLock
 from noxflow.adapters.filesystem.logging import configure_logging
 from noxflow.adapters.filesystem.media_storage import FilesystemMediaStorage
 from noxflow.adapters.filesystem.paths import QtPathProvider
@@ -53,20 +54,42 @@ class Foundation:
     history: HistoryService
     settings: SettingsService
     path_opener: _LocalPathOpener
+    instance_lock: InstanceLock
+    _closed: bool = field(default=False, init=False, repr=False)
 
-    def close(self) -> None:
-        self.queue.close()
-        self.history.close()
-        self.diagnostics.cancel()
-        self.video_analysis.cancel()
-        self.source_analysis.cancel()
-        self.transcripts.cancel()
-        self.media.cancel()
-        self.database.close()
+    def close(self) -> bool:
+        if self._closed:
+            return True
+        if not self.queue.close():
+            # Keep the database and process lock alive until process teardown:
+            # an uncooperative artifact executor may still own application services.
+            return False
+        self._closed = True
+        try:
+            self.history.close()
+            self.diagnostics.cancel()
+            self.video_analysis.cancel()
+            self.source_analysis.cancel()
+            self.transcripts.cancel()
+            self.media.cancel()
+            self.database.close()
+        finally:
+            self.instance_lock.release()
+        return True
 
 
 def build_foundation(path_provider: PathProvider | None = None) -> Foundation:
     base_paths = (path_provider or QtPathProvider()).resolve()
+    instance_lock = InstanceLock(base_paths.data / "instance.lock")
+    instance_lock.acquire()
+    try:
+        return _build_foundation(base_paths, instance_lock)
+    except Exception:
+        instance_lock.release()
+        raise
+
+
+def _build_foundation(base_paths: AppPaths, instance_lock: InstanceLock) -> Foundation:
     configure_logging(base_paths.logs, AppConfig().log_level.value)
     config_store = JsonConfigurationStore()
     config = config_store.load(base_paths.config / "config.json")
@@ -124,6 +147,10 @@ def build_foundation(path_provider: PathProvider | None = None) -> Foundation:
         database,
         queue_scheduler,
         resolve_video_plan=resolve_video_plan,
+        register_video=lambda video_id, title: database.upsert_video(
+            external_id=video_id,
+            title=title,
+        ),
         recovery=FilesystemQueueRecovery(paths, database),
     )
     queue.recover_startup()
@@ -154,6 +181,7 @@ def build_foundation(path_provider: PathProvider | None = None) -> Foundation:
         history,
         settings,
         path_opener,
+        instance_lock,
     )
 
 

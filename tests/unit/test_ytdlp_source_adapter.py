@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -101,7 +102,10 @@ def test_safe_args_include_flat_playlist_and_hardening(monkeypatch: pytest.Monke
     assert "--no-playlist" not in args  # we WANT playlist support
     assert "--quiet" in args
     assert seen["kwargs"]["shell"] is False
-    assert seen["kwargs"]["start_new_session"] is True
+    assert seen["kwargs"]["start_new_session"] is (os.name == "posix")
+    assert seen["kwargs"]["creationflags"] == (0x00000200 if os.name == "nt" else 0)
+    assert seen["kwargs"]["env"]["PYTHONUTF8"] == "1"
+    assert seen["kwargs"]["env"]["PYTHONIOENCODING"] == "utf-8"
     assert PLAYLIST.canonical_url in args
     assert len(items) == 1
     assert items[0].video_id == "abcdefghijk"

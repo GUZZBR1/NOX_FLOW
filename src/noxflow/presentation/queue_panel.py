@@ -37,6 +37,7 @@ from noxflow.presentation.queue_model import (
     RecoverySnapshot,
     RecoveryTableModel,
 )
+from noxflow.presentation.theme import icon as themed_icon
 
 
 class _CallbackBridge(QObject):
@@ -103,18 +104,15 @@ class QueuePanel(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
-        title = QLabel("Downloads")
-        title.setObjectName("downloadsTitle")
-        title.setAccessibleName("Downloads")
-        layout.addWidget(title)
         description = QLabel(
             "Acompanhe o processamento, corrija falhas e controle os downloads em andamento."
         )
         description.setObjectName("downloadsDescription")
         description.setWordWrap(True)
+        description.setProperty("role", "muted")
         layout.addWidget(description)
 
         counters = QGridLayout()
@@ -190,18 +188,28 @@ class QueuePanel(QWidget):
         controls.setVerticalSpacing(8)
         self.pause_button = QPushButton("&Pausar")
         self.pause_button.setObjectName("pauseDownloads")
+        self.pause_button.setIcon(themed_icon("ri.pause-line"))
         self.resume_button = QPushButton("&Retomar")
         self.resume_button.setObjectName("resumeDownloads")
+        self.resume_button.setIcon(themed_icon("ri.play-line"))
         self.cancel_job_button = QPushButton("Cancelar &item")
         self.cancel_job_button.setObjectName("cancelDownloadItem")
+        self.cancel_job_button.setProperty("danger", True)
+        self.cancel_job_button.setIcon(themed_icon("ri.close-line", on_danger=True))
         self.cancel_task_button = QPushButton("Cancelar &artefato")
         self.cancel_task_button.setObjectName("cancelDownloadArtifact")
+        self.cancel_task_button.setProperty("danger", True)
+        self.cancel_task_button.setIcon(themed_icon("ri.close-circle-line", on_danger=True))
         self.retry_button = QPushButton("&Tentar novamente")
         self.retry_button.setObjectName("retryDownload")
+        self.retry_button.setIcon(themed_icon("ri.restart-line"))
         self.cancel_all_button = QPushButton("Cancelar &todos")
         self.cancel_all_button.setObjectName("cancelAllDownloads")
+        self.cancel_all_button.setProperty("danger", True)
+        self.cancel_all_button.setIcon(themed_icon("ri.stop-circle-line", on_danger=True))
         self.refresh_button = QPushButton("At&ualizar")
         self.refresh_button.setObjectName("refreshDownloads")
+        self.refresh_button.setIcon(themed_icon("ri.refresh-line"))
         for index, button in enumerate(
             (
                 self.pause_button,
@@ -272,8 +280,11 @@ class QueuePanel(QWidget):
         recovery_layout.addWidget(self.recovery_table)
         recovery_actions = QHBoxLayout()
         self.recovery_resume_button = QPushButton("Retomar")
+        self.recovery_resume_button.setIcon(themed_icon("ri.play-line"))
         self.recovery_restart_button = QPushButton("Reiniciar")
+        self.recovery_restart_button.setIcon(themed_icon("ri.restart-line"))
         self.recovery_cancel_button = QPushButton("Cancelar")
+        self.recovery_cancel_button.setIcon(themed_icon("ri.close-line"))
         recovery_actions.addWidget(self.recovery_resume_button)
         recovery_actions.addWidget(self.recovery_restart_button)
         recovery_actions.addWidget(self.recovery_cancel_button)
@@ -373,9 +384,19 @@ class QueuePanel(QWidget):
         if not isinstance(value, RecoverySnapshot) or value.generation != self._recovery_generation:
             return
         self._recovery_in_flight = False
+        previous = self._selected_recovery_row()
         self.recovery_model.set_rows(value.rows)
         self.recovery_group.setVisible(bool(value.rows))
+        if previous is not None and self._selected_recovery_row() is None:
+            self._reselect_recovery_task(previous.task_id)
         self._update_controls()
+
+    def _reselect_recovery_task(self, task_id: str) -> None:
+        for row in range(self.recovery_model.rowCount()):
+            snapshot = self.recovery_model.row_snapshot(row)
+            if snapshot is not None and snapshot.task_id == task_id:
+                self.recovery_table.selectRow(row)
+                return
 
     @Slot(int, str)
     def _recovery_failed(self, generation: int, message: str) -> None:

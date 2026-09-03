@@ -12,9 +12,15 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+release/.build/
+release-output/
 test-results/*
 !test-results/.gitkeep
 real-cases.toml
 m71-windows-evidence/
 *.part
 *.ytdl
+
+# Design moodboard pasted locally during a UI session; not part of the
+# product source and not referenced by any code or doc.
+Imgens de referencia/

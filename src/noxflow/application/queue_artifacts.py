@@ -10,12 +10,15 @@ from typing import Any, cast
 from noxflow.application.media import MediaResultState, MediaService
 from noxflow.application.queue_execution import ExecutionContext, TaskExecutionOutcome
 from noxflow.application.transcripts import (
+    BatchLanguageMode,
     BatchTranscriptPolicy,
+    TranscriptResult,
     TranscriptResultState,
     TranscriptService,
 )
 from noxflow.domain.media import (
     MediaError,
+    MediaErrorCode,
     MediaFormat,
     MediaMetadata,
     MP3Bitrate,
@@ -29,6 +32,7 @@ from noxflow.domain.transcript import (
     SubtitleTrack,
     TrackType,
     TranscriptError,
+    TranscriptErrorCode,
     TranscriptFormat,
 )
 from noxflow.ports.media_download import DownloadProgress
@@ -54,12 +58,16 @@ class ArtifactQueueExecutor:
                 return self._audio(payload, context)
             return self._transcript(payload, context)
         except MediaError as error:
+            if error.code is MediaErrorCode.CANCELLED:
+                return TaskExecutionOutcome.cancelled(error.user_message)
             return TaskExecutionOutcome.failed(
                 error.code.value,
                 error.user_message,
                 technical_detail=error.technical_detail,
             )
         except TranscriptError as error:
+            if error.code is TranscriptErrorCode.CANCELLED:
+                return TaskExecutionOutcome.cancelled(error.user_message)
             return TaskExecutionOutcome.failed(
                 error.code.value,
                 error.user_message,
@@ -134,6 +142,8 @@ class ArtifactQueueExecutor:
             )
             if not results:
                 return TaskExecutionOutcome.cancelled()
+            if policy.language_mode is BatchLanguageMode.ALL:
+                return _all_transcripts_outcome(results)
             result = results[0]
         if result.state is TranscriptResultState.COMPLETED:
             return TaskExecutionOutcome.completed(_path_text(result.relative_path))
@@ -147,6 +157,36 @@ class ArtifactQueueExecutor:
             error.user_message if error is not None else "A transcrição não pôde ser gerada.",
             technical_detail=error.technical_detail if error is not None else None,
         )
+
+
+def _all_transcripts_outcome(
+    results: tuple[TranscriptResult, ...],
+) -> TaskExecutionOutcome:
+    cancelled = next(
+        (result for result in results if result.state is TranscriptResultState.CANCELLED), None
+    )
+    if cancelled is not None:
+        return TaskExecutionOutcome.cancelled()
+    failed = next(
+        (
+            result
+            for result in results
+            if result.state in {TranscriptResultState.FAILED, TranscriptResultState.NO_SUBTITLES}
+        ),
+        None,
+    )
+    if failed is not None:
+        error = failed.error
+        return TaskExecutionOutcome.failed(
+            error.code.value if error is not None else failed.state.value,
+            error.user_message
+            if error is not None
+            else "Uma ou mais legendas não puderam ser geradas.",
+            technical_detail=error.technical_detail if error is not None else None,
+        )
+    if all(result.state is TranscriptResultState.DUPLICATE for result in results):
+        return TaskExecutionOutcome.duplicate()
+    return TaskExecutionOutcome.completed()
 
 
 def _progress_callback(context: ExecutionContext) -> Callable[[DownloadProgress], None]:
@@ -261,11 +301,15 @@ def _subtitle_track(video_id: str, raw: Mapping[str, Any]) -> SubtitleTrack:
 
 
 def _transcript_policy(raw: Mapping[str, Any]) -> BatchTranscriptPolicy:
+    raw_mode = raw.get("language_mode", BatchLanguageMode.PREFERRED.value)
+    if not isinstance(raw_mode, str):
+        raise TypeError("language_mode must be text")
     return BatchTranscriptPolicy(
         format=TranscriptFormat(_text(raw, "format")),
         language_code=_optional_text(raw.get("language_code")),
         preferred_track_type=TrackType(_text(raw, "preferred_track_type")),
         allow_same_language_type_fallback=_boolean(raw, "allow_same_language_type_fallback"),
+        language_mode=BatchLanguageMode(raw_mode),
     )
 
 

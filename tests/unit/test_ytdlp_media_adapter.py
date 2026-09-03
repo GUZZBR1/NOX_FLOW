@@ -5,8 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from noxflow.adapters.media.ytdlp_media import YtDlpMediaDownloader
+from noxflow.adapters.media.ytdlp_media import (
+    YtDlpMediaDownloader,
+    _DownloadProgressAggregator,
+    _parse_progress,
+)
 from noxflow.domain.media import MediaError, MediaErrorCode, VideoOutputPlan, VideoProfile
+from noxflow.ports.media_download import DownloadProgress
 
 VIDEO_ID = "abcdefghijk"
 
@@ -182,3 +187,40 @@ def test_existing_staging_file_prevents_silent_overwrite(
         downloader.download_audio_stream(VIDEO_ID, "251", tmp_path, is_cancelled=lambda: False)
 
     assert raised.value.code is MediaErrorCode.DESTINATION_UNAVAILABLE
+
+
+def test_multistream_progress_aggregates_bytes_without_regressing() -> None:
+    reported: list[DownloadProgress] = []
+    aggregate = _DownloadProgressAggregator(("137", "140"), reported.append)
+
+    for line in (
+        b"noxflow-progress:137|40|100|None|20|3\n",
+        b"noxflow-progress:137|100|100|None|20|0\n",
+        b"noxflow-progress:140|5|50|None|10|5\n",
+        b"noxflow-progress:140|50|50|None|10|0\n",
+    ):
+        sample = _parse_progress(line)
+        assert sample is not None
+        aggregate.report(sample)
+
+    assert [item.downloaded_bytes for item in reported] == [40, 100, 105, 150]
+    assert [item.total_bytes for item in reported] == [None, None, 150, 150]
+    assert reported[-1].fraction == 1.0
+
+
+def test_progress_aggregation_ignores_duplicate_and_out_of_order_samples() -> None:
+    reported: list[DownloadProgress] = []
+    aggregate = _DownloadProgressAggregator(("137", "140"), reported.append)
+
+    for line in (
+        b"noxflow-progress:137|100|100|None|20|0\n",
+        b"noxflow-progress:140|20|50|None|10|3\n",
+        b"noxflow-progress:137|90|100|None|20|1\n",
+        b"noxflow-progress:140|10|50|None|10|4\n",
+    ):
+        sample = _parse_progress(line)
+        assert sample is not None
+        aggregate.report(sample)
+
+    assert [item.downloaded_bytes for item in reported] == [100, 120]
+    assert [item.fraction for item in reported] == [None, 0.8]

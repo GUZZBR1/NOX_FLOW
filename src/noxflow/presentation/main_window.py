@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut, QShowEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -28,6 +28,7 @@ from noxflow.domain.selection import SelectionModel
 from noxflow.domain.source import SourceKind
 from noxflow.domain.video import VideoMetadata
 from noxflow.ports.history import HistoryUiFacade
+from noxflow.presentation.analysis_flow import AnalysisFlowController
 from noxflow.presentation.diagnostic_dialog import DiagnosticDialog
 from noxflow.presentation.diagnostics_page import DiagnosticsPage
 from noxflow.presentation.history_page import HistoryPageWidget
@@ -37,20 +38,29 @@ from noxflow.presentation.media_panel import (
     EnqueueExactMediaOperation,
     EnqueueMediaBatchOperation,
     EnqueueMediaOperation,
-    GenerateMP3Operation,
-    GenerateVideoOperation,
+    EnqueueReviewOperation,
     MediaPanel,
     PlanVideoOperation,
 )
 from noxflow.presentation.queue_panel import QueuePanel
 from noxflow.presentation.settings_page import SettingsPage
 from noxflow.presentation.source_analysis import SourceAnalysisPanel
+from noxflow.presentation.theme import icon as themed_icon
 from noxflow.presentation.transcript_panel import (
     EnqueueTranscriptBatchOperation,
     EnqueueTranscriptOperation,
     TranscriptPanel,
 )
 from noxflow.presentation.video_analysis import VideoAnalysisPanel
+
+_NAV_ICONS = {
+    "Início": "ri.home-4-line",
+    "Resultados": "ri.file-list-3-line",
+    "Downloads": "ri.download-2-line",
+    "Histórico": "ri.history-line",
+    "Configurações": "ri.settings-4-line",
+    "Diagnóstico": "ri.stethoscope-line",
+}
 
 
 class MainWindow(QMainWindow):
@@ -68,8 +78,6 @@ class MainWindow(QMainWindow):
         *,
         media_discover_formats: DiscoverFormatsOperation | None = None,
         media_plan_video: PlanVideoOperation | None = None,
-        media_generate_video: GenerateVideoOperation | None = None,
-        media_generate_mp3: GenerateMP3Operation | None = None,
         media_cancel: Callable[[], None] | None = None,
         media_prepare: Callable[[], None] | None = None,
         queue: QueueUiFacade | None = None,
@@ -78,6 +86,7 @@ class MainWindow(QMainWindow):
         enqueue_media_batch: EnqueueMediaBatchOperation | None = None,
         enqueue_transcript: EnqueueTranscriptOperation | None = None,
         enqueue_transcript_batch: EnqueueTranscriptBatchOperation | None = None,
+        enqueue_review: EnqueueReviewOperation | None = None,
         history: HistoryUiFacade | None = None,
         settings: SettingsService | None = None,
         recent_logs: Callable[[], str] = lambda: "Nenhum log recente disponível.",
@@ -88,10 +97,7 @@ class MainWindow(QMainWindow):
         self._cancel_diagnostic = cancel_diagnostic
         self._prepare_diagnostic = prepare_diagnostic
         self._dialog: DiagnosticDialog | None = None
-        self._close_after_video = False
-        self._close_after_source = False
-        self._close_after_transcript = False
-        self._close_after_media = False
+        self._close_pending = False
         self.setWindowTitle(f"NoxFlow {__version__}")
         self.resize(1120, 720)
         self.setMinimumSize(560, 360)
@@ -109,11 +115,8 @@ class MainWindow(QMainWindow):
             self,
         )
         self.video_analysis.setAccessibleName("Resultado do vídeo individual")
-        self.results_tabs.addTab(self.video_analysis, "Vídeo individual")
-        self.video_analysis.shutdown_completed.connect(self._resume_close)
-        self.video_analysis.url_input.textChanged.connect(
-            lambda value: self._reveal_legacy_panel(self.video_analysis, value)
-        )
+        self._video_tab_index = self.results_tabs.addTab(self.video_analysis, "Vídeo individual")
+        self.video_analysis.entry_activated.connect(lambda: self._route_analysis(SourceKind.VIDEO))
 
         # ----- Source (M3) -----
         if source_analysis is not None and selection_model is not None:
@@ -121,26 +124,23 @@ class MainWindow(QMainWindow):
                 source_analysis, selection_model, parent=self
             )
             self.source_analysis.setAccessibleName("Itens encontrados")
-            self.results_tabs.addTab(self.source_analysis, "Itens encontrados")
-            self.source_analysis.shutdown_completed.connect(self._resume_close)
-            self.source_analysis.url_input.textChanged.connect(
-                lambda value: self._reveal_legacy_panel(self.source_analysis, value)
+            self._source_tab_index: int | None = self.results_tabs.addTab(
+                self.source_analysis, "Itens encontrados"
             )
+            self.source_analysis.entry_activated.connect(
+                lambda: self._route_analysis(SourceKind.PLAYLIST)
+            )
+            # Hidden until a playlist/channel is actually analyzed, so the results
+            # page never opens on a tab with nothing relevant to show.
+            self.results_tabs.setTabVisible(self._source_tab_index, False)
         else:
             self.source_analysis = None
+            self._source_tab_index = None
 
         # ----- Existing YouTube transcripts (M4) -----
         if transcripts is not None:
             self.transcript_panel: TranscriptPanel | None = TranscriptPanel(
                 discover=lambda video_id, title: transcripts.discover(video_id, title).tracks,
-                generate=lambda _video_id, title, track, output_format: transcripts.generate(
-                    track, title, output_format
-                ),
-                generate_batch=lambda videos, policy, on_result: transcripts.generate_batch(
-                    videos,
-                    policy,
-                    on_result=on_result,
-                ),
                 cancel=transcripts.cancel,
                 prepare=transcripts.prepare,
                 selected_items=(
@@ -150,10 +150,10 @@ class MainWindow(QMainWindow):
                 ),
                 enqueue_transcript=enqueue_transcript,
                 enqueue_transcript_batch=enqueue_transcript_batch,
+                enqueue_review=enqueue_review,
                 parent=self,
             )
             self.results_tabs.addTab(self.transcript_panel, "Legendas")
-            self.video_analysis.analysis_completed.connect(self.transcript_panel.set_video)
             self.transcript_panel.shutdown_completed.connect(self._resume_close)
         else:
             self.transcript_panel = None
@@ -163,8 +163,6 @@ class MainWindow(QMainWindow):
             self.media_panel: MediaPanel | None = MediaPanel(
                 discover_formats=media_discover_formats,
                 plan_video=media_plan_video,
-                generate_video=media_generate_video,
-                generate_mp3=media_generate_mp3,
                 cancel=media_cancel,
                 prepare=media_prepare,
                 selected_items=(
@@ -175,13 +173,25 @@ class MainWindow(QMainWindow):
                 enqueue_media=enqueue_media,
                 enqueue_exact_media=enqueue_exact_media,
                 enqueue_media_batch=enqueue_media_batch,
+                enqueue_review=enqueue_review,
                 parent=self,
             )
             self.results_tabs.addTab(self.media_panel, "Vídeo e MP3")
-            self.video_analysis.analysis_completed.connect(self.media_panel.set_video)
             self.media_panel.shutdown_completed.connect(self._resume_close)
         else:
             self.media_panel = None
+
+        if selection_model is not None:
+            selection_model.add_listener(self._refresh_result_actions)
+
+        self.analysis_flow = AnalysisFlowController(
+            self.video_analysis,
+            self.source_analysis,
+            self,
+        )
+        self.analysis_flow.route_requested.connect(self._route_analysis)
+        self.analysis_flow.shutdown_completed.connect(self._resume_close)
+        self.analysis_flow.video_completed.connect(self._on_video_completed)
 
         # ----- Persistent local queue and startup recovery (M6) -----
         if queue is not None:
@@ -189,9 +199,9 @@ class MainWindow(QMainWindow):
         else:
             self.queue_panel = None
 
-        self.home_page = HomePage(self._dispatch_analysis, self)
-        self.home_page.analysis_requested.connect(lambda _url, _kind: self.show_page("Resultados"))
-        self.video_analysis.analysis_completed.connect(lambda _value: self.show_page("Resultados"))
+        self.home_page = HomePage(self.analysis_flow.submit_url, self)
+        self.analysis_flow.state_changed.connect(self.home_page.set_flow_state)
+        self.analysis_flow.status_changed.connect(self.home_page.set_status)
 
         self._page_indexes: dict[str, int] = {}
         self._add_page("Início", self.home_page)
@@ -237,12 +247,15 @@ class MainWindow(QMainWindow):
             open_logs=open_logs,
             parent=self,
         )
+        self.diagnostics_page.shutdown_completed.connect(self._resume_close)
         diagnostic_content = QWidget()
         diagnostic_layout = QVBoxLayout(diagnostic_content)
         diagnostic_layout.setContentsMargins(0, 0, 0, 0)
         diagnostic_layout.addWidget(self.diagnostics_page, 1)
         diagnostic_button = QPushButton("Abrir diagnóstico em janela")
         diagnostic_button.setObjectName("openDiagnostic")
+        diagnostic_button.setIcon(themed_icon("ri.external-link-line"))
+        diagnostic_button.setIconSize(QSize(16, 16))
         diagnostic_button.clicked.connect(self.open_diagnostic)
         diagnostic_layout.addWidget(diagnostic_button)
         self._add_page(
@@ -255,17 +268,17 @@ class MainWindow(QMainWindow):
         shell_layout.setSpacing(0)
         sidebar = QFrame()
         sidebar.setObjectName("sideNavigation")
-        sidebar.setProperty("role", "card")
-        sidebar.setFixedWidth(168)
+        sidebar.setFixedWidth(216)
         sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(12, 16, 12, 16)
+        sidebar_layout.setContentsMargins(16, 22, 16, 20)
+        sidebar_layout.setSpacing(4)
         brand = QLabel("NOX_FLOW")
         brand.setObjectName("applicationTitle")
         version = QLabel(f"Versão {__version__}")
         version.setProperty("role", "muted")
         sidebar_layout.addWidget(brand)
         sidebar_layout.addWidget(version)
-        sidebar_layout.addSpacing(16)
+        sidebar_layout.addSpacing(24)
         self.navigation = QButtonGroup(self)
         self.navigation.setExclusive(True)
         self.nav_buttons: dict[str, QPushButton] = {}
@@ -282,6 +295,7 @@ class MainWindow(QMainWindow):
 
         if isinstance(self.settings_page, SettingsPage):
             self.settings_page.settings_saved.connect(self._apply_product_defaults)
+            self.settings_page.shutdown_completed.connect(self._resume_close)
             self._apply_product_defaults(self.settings_page.current_config)
 
         QShortcut(QKeySequence("Ctrl+L"), self, self._focus_home_url)
@@ -293,11 +307,15 @@ class MainWindow(QMainWindow):
         self._page_indexes[name] = self.pages.addWidget(page)
 
     def _add_nav_button(self, name: str, layout: QVBoxLayout) -> None:
-        button = QPushButton(name)
+        button = QPushButton(f"  {name}")
         button.setObjectName(f"nav{name.replace('ç', 'c').replace('ó', 'o').replace('í', 'i')}")
         button.setAccessibleName(f"Abrir {name}")
         button.setCheckable(True)
         button.setProperty("nav", True)
+        icon_name = _NAV_ICONS.get(name)
+        if icon_name is not None:
+            button.setIcon(themed_icon(icon_name))
+            button.setIconSize(QSize(18, 18))
         button.clicked.connect(lambda _checked=False, target=name: self.show_page(target))
         self.navigation.addButton(button)
         self.nav_buttons[name] = button
@@ -307,65 +325,60 @@ class MainWindow(QMainWindow):
         index = self._page_indexes.get(name)
         if index is None:
             return
+        was_current = self.pages.currentIndex() == index
         self.pages.setCurrentIndex(index)
         button = self.nav_buttons.get(name)
         if button is not None:
             button.setChecked(True)
+        if (
+            name == "Histórico"
+            and not was_current
+            and isinstance(self.history_page, HistoryPageWidget)
+        ):
+            self.history_page.refresh()
 
     def _focus_home_url(self) -> None:
         self.show_page("Início")
         self.home_page.focus_url()
 
-    def _reveal_legacy_panel(self, panel: QWidget, value: str) -> None:
-        """Keep direct panel automation/integration compatible with the product shell."""
-
-        if value:
-            self.show_page("Resultados")
-            self.results_tabs.setCurrentWidget(panel)
-
-    def _dispatch_analysis(self, url: str, kind: SourceKind) -> None:
+    def _route_analysis(self, kind: object) -> None:
         if kind is SourceKind.VIDEO:
-            self.video_analysis.url_input.setText(url)
+            self.results_tabs.setTabVisible(self._video_tab_index, True)
+            if self._source_tab_index is not None:
+                self.results_tabs.setTabVisible(self._source_tab_index, False)
             self.results_tabs.setCurrentWidget(self.video_analysis)
-            self.video_analysis.start_analysis()
-            return
-        panel = self.source_analysis
-        if panel is None:
-            self.home_page.set_busy(False, "Análise de playlist/canal indisponível.")
-            return
-        panel.url_input.setText(url)
-        self.results_tabs.setCurrentWidget(panel)
-        panel.start_analysis()
+        elif self.source_analysis is not None:
+            self.results_tabs.setTabVisible(self._video_tab_index, False)
+            assert self._source_tab_index is not None
+            self.results_tabs.setTabVisible(self._source_tab_index, True)
+            self.results_tabs.setCurrentWidget(self.source_analysis)
+        self.show_page("Resultados")
+
+    @Slot(object)
+    def _on_video_completed(self, value: object) -> None:
+        if self.transcript_panel is not None:
+            self.transcript_panel.set_video(value)
+        if self.media_panel is not None:
+            self.media_panel.set_video(value)
+        self.show_page("Resultados")
 
     def _apply_product_defaults(self, value: object) -> None:
         from noxflow.config.models import AppConfig
-        from noxflow.domain.media import VideoProfileRequest
 
         if not isinstance(value, AppConfig):
             return
         media = self.media_panel
-        if media is not None and not media._is_running():
-            profile = VideoProfileRequest(value.default_video_profile)
-            index = media.profile_combo.findData(profile)
-            if index >= 0:
-                media.profile_combo.setCurrentIndex(index)
-            bitrate_index = media.bitrate_combo.findData(value.default_mp3_bitrate)
-            if bitrate_index >= 0:
-                media.bitrate_combo.setCurrentIndex(bitrate_index)
-            media.cover_checkbox.setChecked(value.default_embed_thumbnail)
+        if media is not None:
+            media.apply_defaults(value)
         transcripts = self.transcript_panel
-        if transcripts is not None and not transcripts._is_running():
-            format_index = transcripts.format_combo.findData(value.default_transcript_format.value)
-            if format_index >= 0:
-                transcripts.format_combo.setCurrentIndex(format_index)
-            transcripts.batch_language_input.setText(value.default_subtitle_language)
-            policy = (
-                value.default_subtitle_track_type,
-                value.allow_subtitle_type_fallback,
-            )
-            policy_index = transcripts.batch_track_policy.findData(policy)
-            if policy_index >= 0:
-                transcripts.batch_track_policy.setCurrentIndex(policy_index)
+        if transcripts is not None:
+            transcripts.apply_defaults(value)
+
+    def _refresh_result_actions(self) -> None:
+        if self.transcript_panel is not None:
+            self.transcript_panel.refresh_actions()
+        if self.media_panel is not None:
+            self.media_panel.refresh_actions()
 
     @staticmethod
     def _page(title: str, description: str, content: QWidget) -> QWidget:
@@ -425,6 +438,7 @@ class MainWindow(QMainWindow):
     def _clear_dialog(self) -> None:
         self._dialog = None
         self.diagnostics_page.set_external_busy(False)
+        self._resume_close()
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -432,70 +446,30 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self.home_page.focus_url)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.queue_panel is not None:
-            self.queue_panel.stop_refresh()
-        if isinstance(self.settings_page, SettingsPage) and not self.settings_page.shutdown():
-            event.ignore()
-            return
-        if not self.diagnostics_page.shutdown():
-            event.ignore()
-            return
-        if not self.video_analysis.shutdown():
-            self._close_after_video = True
-            event.ignore()
-            return
-        if self.source_analysis is not None and not self.source_analysis.shutdown():
-            self._close_after_source = True
-            event.ignore()
-            return
-        if self.transcript_panel is not None and not self.transcript_panel.shutdown():
-            self._close_after_transcript = True
-            event.ignore()
-            return
-        if self.media_panel is not None and not self.media_panel.shutdown():
-            self._close_after_media = True
-            event.ignore()
-            return
+        complete = True
+        if isinstance(self.settings_page, SettingsPage):
+            complete = self.settings_page.shutdown() and complete
+        complete = self.diagnostics_page.shutdown() and complete
+        complete = self.analysis_flow.shutdown() and complete
+        if self.transcript_panel is not None:
+            complete = self.transcript_panel.shutdown() and complete
+        if self.media_panel is not None:
+            complete = self.media_panel.shutdown() and complete
         dialog = self._dialog
         if dialog is not None and dialog.isVisible():
             dialog.close()
             if dialog.isVisible():
-                event.ignore()
-                return
+                complete = False
+        if not complete:
+            self._close_pending = True
+            event.ignore()
+            return
+        if self.queue_panel is not None:
+            self.queue_panel.stop_refresh()
         event.accept()
         super().closeEvent(event)
 
     def _resume_close(self) -> None:
-        if self._close_after_video:
-            self._close_after_video = False
-            if self.source_analysis is not None and not self.source_analysis.shutdown():
-                self._close_after_source = True
-                return
-            if self.transcript_panel is not None and not self.transcript_panel.shutdown():
-                self._close_after_transcript = True
-                return
-            if self.media_panel is not None and not self.media_panel.shutdown():
-                self._close_after_media = True
-                return
-            QTimer.singleShot(0, self.close)
-            return
-        if self._close_after_source:
-            self._close_after_source = False
-            if self.transcript_panel is not None and not self.transcript_panel.shutdown():
-                self._close_after_transcript = True
-                return
-            if self.media_panel is not None and not self.media_panel.shutdown():
-                self._close_after_media = True
-                return
-            QTimer.singleShot(0, self.close)
-            return
-        if self._close_after_transcript:
-            self._close_after_transcript = False
-            if self.media_panel is not None and not self.media_panel.shutdown():
-                self._close_after_media = True
-                return
-            QTimer.singleShot(0, self.close)
-            return
-        if self._close_after_media:
-            self._close_after_media = False
+        if self._close_pending:
+            self._close_pending = False
             QTimer.singleShot(0, self.close)

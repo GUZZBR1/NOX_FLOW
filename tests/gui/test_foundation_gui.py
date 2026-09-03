@@ -124,8 +124,8 @@ def test_close_during_diagnostic_cancels_and_leaves_no_thread(qtbot: QtBot) -> N
     assert thread is not None and thread.isRunning()
     dialog.close()
     assert cancelled.is_set()
-    assert not thread.isRunning()
-    assert not dialog.isVisible()
+    qtbot.waitUntil(lambda: dialog._thread is None, timeout=2_000)
+    qtbot.waitUntil(lambda: not dialog.isVisible(), timeout=2_000)
 
 
 def test_closing_main_window_cancels_active_dialog_without_late_signal(qtbot: QtBot) -> None:

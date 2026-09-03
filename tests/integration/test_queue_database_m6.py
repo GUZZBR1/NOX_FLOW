@@ -206,6 +206,13 @@ def test_attempt_history_retry_wait_backoff_release_and_manual_retry_persist(
         assert reset is not None and reset.task.state is ArtifactTaskState.READY
         assert reset.task.attempt_count == 0
         assert len(reopened.list_attempts(item.id)) == 2
+
+        retried = reopened.claim_next_task(now=NOW + timedelta(minutes=1), worker_id="manual-retry")
+        assert retried is not None
+        assert retried.task.task.attempt_count == 1
+        assert retried.attempt.attempt_number == 3
+        finish(reopened, retried, ArtifactTaskState.COMPLETED, AttemptState.SUCCEEDED)
+        assert [entry.attempt_number for entry in reopened.list_attempts(item.id)] == [1, 2, 3]
     finally:
         reopened.close()
 

@@ -59,6 +59,8 @@ class SchedulerSnapshot:
 class _ActiveExecution:
     claim: ClaimedTask
     cancellation: CancellationSignal
+    interrupted: bool = False
+    durably_interrupted: bool = False
 
 
 QueueEventCallback = Callable[[QueueEvent], None]
@@ -100,6 +102,7 @@ class QueueScheduler:
         self._worker_namespace = worker_namespace or f"local-{uuid4().hex[:12]}"
 
         self._condition = Condition(Lock())
+        self._persistence_lock = Lock()
         self._heavy_slots = BoundedSemaphore(self._policy.heavy_ffmpeg_limit)
         self._threads: list[Thread] = []
         self._active: dict[str, _ActiveExecution] = {}
@@ -229,6 +232,8 @@ class QueueScheduler:
         with self._condition:
             self._stopping = True
             self._paused = True
+            for active in self._active.values():
+                active.interrupted = True
             cancellations = tuple(active.cancellation for active in self._active.values())
             threads = tuple(self._threads)
             self._condition.notify_all()
@@ -252,7 +257,11 @@ class QueueScheduler:
         if not clean:
             # Execution-token CAS makes any callback from a late, uncooperative
             # handler stale after this durable interruption.
-            self._repository.interrupt_abandoned(now=self._clock.now())
+            with self._persistence_lock:
+                with self._condition:
+                    for active in self._active.values():
+                        active.durably_interrupted = True
+                self._repository.interrupt_abandoned(now=self._clock.now())
         with self._condition:
             if clean:
                 self._threads.clear()
@@ -332,7 +341,9 @@ class QueueScheduler:
         with self._condition:
             active = self._active[task.id.value]
         context = ExecutionContext(
-            attempt_number=claim.attempt.attempt_number,
+            # History numbering is global, while task.attempt_count is the
+            # current automatic/manual retry-cycle counter.
+            attempt_number=task.attempt_count,
             execution_token=token,
             cancellation=active.cancellation,
             report_progress=lambda progress: self._record_progress(claim, progress),
@@ -355,8 +366,16 @@ class QueueScheduler:
                 outcome = self._executor.execute(task, context)
         except Exception as error:
             outcome = _unexpected_failure(error)
+        with self._condition:
+            active = self._active[task.id.value]
+            if active.interrupted and outcome.kind is ExecutionOutcomeKind.CANCELLED:
+                outcome = TaskExecutionOutcome.interrupted()
         try:
-            self._persist_outcome(claim, outcome)
+            with self._persistence_lock:
+                with self._condition:
+                    abandoned = self._active[task.id.value].durably_interrupted
+                if not abandoned:
+                    self._persist_outcome(claim, outcome)
         finally:
             with self._condition:
                 self._active.pop(task.id.value, None)
@@ -367,12 +386,17 @@ class QueueScheduler:
 
     def _record_progress(self, claim: ClaimedTask, progress: TaskProgress) -> None:
         task = claim.task.task
-        updated = self._repository.update_progress(
-            task.id,
-            execution_token=claim.attempt.execution_token,
-            progress=progress,
-            now=self._clock.now(),
-        )
+        with self._persistence_lock:
+            with self._condition:
+                active = self._active.get(task.id.value)
+                if active is None or active.durably_interrupted:
+                    return
+            updated = self._repository.update_progress(
+                task.id,
+                execution_token=claim.attempt.execution_token,
+                progress=progress,
+                now=self._clock.now(),
+            )
         if updated is None:
             return
         self._emit(
@@ -441,11 +465,11 @@ class QueueScheduler:
         if outcome.kind is ExecutionOutcomeKind.INTERRUPTED:
             return ArtifactTaskState.INTERRUPTED, AttemptState.INTERRUPTED, failure, None
         decision = self._retry_policy.decide(
-            attempt_number=claim.attempt.attempt_number,
+            attempt_number=claim.task.task.attempt_count,
             error_code=failure.error_code,
             now=now,
         )
-        if decision.should_retry and claim.attempt.attempt_number >= claim.task.task.max_attempts:
+        if decision.should_retry and claim.task.task.attempt_count >= claim.task.task.max_attempts:
             failure = ExecutionFailure(
                 QueueErrorCode.RETRY_EXHAUSTED.value,
                 failure.message,

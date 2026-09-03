@@ -7,10 +7,9 @@ from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
-from threading import Event
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QShowEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,6 +23,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from noxflow.application.review_intent import ReviewIntent, single_media_intent
+from noxflow.config.models import AppConfig
 from noxflow.domain.media import (
     MediaError,
     MediaFormat,
@@ -37,13 +38,13 @@ from noxflow.domain.media import (
 from noxflow.domain.source import SourceItem
 from noxflow.domain.video import VideoMetadata
 from noxflow.presentation.async_action import AsyncAction
+from noxflow.presentation.review_dialog import confirm_review
+from noxflow.presentation.theme import icon as themed_icon
 
 _LOG = logging.getLogger(__name__)
 
 DiscoverFormatsOperation = Callable[[str], Sequence[MediaFormat]]
 PlanVideoOperation = Callable[[Sequence[MediaFormat], VideoProfileRequest], VideoOutputPlan]
-GenerateVideoOperation = Callable[[MediaMetadata, VideoOutputPlan, bool], object]
-GenerateMP3Operation = Callable[[MediaMetadata, MP3Profile], object]
 SelectedItemsProvider = Callable[[], Sequence[SourceItem]]
 EnqueueMediaOperation = Callable[
     [MediaMetadata, VideoOutputPlan | None, MP3Profile | None, bool], object
@@ -54,14 +55,13 @@ EnqueueExactMediaOperation = Callable[
 EnqueueMediaBatchOperation = Callable[
     [Sequence[SourceItem], VideoProfileRequest | None, MP3Profile | None, bool], object
 ]
+EnqueueReviewOperation = Callable[[ReviewIntent], object]
 
 
 class MediaPanelState(StrEnum):
     IDLE = "idle"
     DISCOVERING = "discovering"
     READY = "ready"
-    PROCESSING = "processing"
-    BATCH = "batch"
     CANCELLING = "cancelling"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -78,127 +78,40 @@ class _PlanChoice:
 class _MediaWorker(QObject):
     completed = Signal(object, int, str)
     failed = Signal(object, int)
-    progress = Signal(int, int, str, int)
-    transcode_confirmation = Signal(str, str, int)
     finished = Signal()
 
     def __init__(
         self,
         *,
-        kind: str,
         generation: int,
         prepare: Callable[[], None],
         discover: DiscoverFormatsOperation,
         plan_video: PlanVideoOperation,
-        generate_video: GenerateVideoOperation | None,
-        generate_mp3: GenerateMP3Operation | None,
-        video: MediaMetadata | None = None,
-        items: Sequence[SourceItem] = (),
-        request: VideoProfileRequest | None = None,
-        plan: VideoOutputPlan | None = None,
-        make_video: bool = False,
-        make_mp3: bool = False,
-        mp3_profile: MP3Profile | None = None,
+        video: MediaMetadata,
     ) -> None:
         super().__init__()
-        self._kind = kind
         self._generation = generation
         self._prepare = prepare
         self._discover = discover
         self._plan_video = plan_video
-        self._generate_video = generate_video
-        self._generate_mp3 = generate_mp3
         self._video = video
-        self._items = tuple(items)
-        self._request = request
-        self._plan = plan
-        self._make_video = make_video
-        self._make_mp3 = make_mp3
-        self._mp3_profile = mp3_profile
-        self._confirmation = Event()
-        self._transcode_approved = False
-
-    def resolve_transcode(self, approved: bool) -> None:
-        self._transcode_approved = approved
-        self._confirmation.set()
 
     @Slot()
     def run(self) -> None:
         try:
             self._prepare()
-            if self._kind == "discover":
-                assert self._video is not None
-                formats = tuple(self._discover(self._video.video_id))
-                choices = _build_plan_choices(formats, self._plan_video)
-                self.completed.emit((formats, choices), self._generation, self._kind)
-            elif self._kind == "individual":
-                assert self._video is not None
-                lines = self._process_one(self._video, self._plan)
-                self.completed.emit(lines, self._generation, self._kind)
-            else:
-                lines = self._process_batch()
-                self.completed.emit(lines, self._generation, self._kind)
+            formats = tuple(self._discover(self._video.video_id))
+            choices = _build_plan_choices(formats, self._plan_video)
+            self.completed.emit((formats, choices), self._generation, "discover")
         except MediaError as exc:
             if exc.technical_detail:
                 _LOG.warning("Falha de mídia (%s): %s", exc.code.value, exc.technical_detail)
             self.failed.emit(exc, self._generation)
-        except Exception:
+        except Exception as exc:
             _LOG.exception("Falha interna inesperada no painel de mídia")
-            self.failed.emit(None, self._generation)
+            self.failed.emit(exc, self._generation)
         finally:
             self.finished.emit()
-
-    def _process_batch(self) -> tuple[str, ...]:
-        assert self._request is not None or not self._make_video
-        lines: list[str] = []
-        total = len(self._items)
-        for index, item in enumerate(self._items, start=1):
-            metadata = _metadata_from_source(item)
-            plan: VideoOutputPlan | None = None
-            if self._make_video:
-                try:
-                    formats = tuple(self._discover(item.video_id))
-                    assert self._request is not None
-                    plan = self._plan_video(formats, self._request)
-                except MediaError as exc:
-                    line = f"{item.title} — vídeo: {exc.user_message}"
-                    if self._make_mp3:
-                        line = (
-                            f"{line}; {_run_mp3(self._generate_mp3, metadata, self._mp3_profile)}"
-                        )
-                    lines.append(line)
-                    self.progress.emit(index, total, line, self._generation)
-                    continue
-            item_lines = self._process_one(metadata, plan)
-            line = f"{item.title} — {'; '.join(item_lines)}"
-            lines.append(line)
-            self.progress.emit(index, total, line, self._generation)
-        return tuple(lines)
-
-    def _process_one(
-        self, metadata: MediaMetadata, plan: VideoOutputPlan | None
-    ) -> tuple[str, ...]:
-        lines: list[str] = []
-        if self._make_video:
-            assert plan is not None
-            if plan.needs_video_transcode:
-                self._confirmation.clear()
-                self._transcode_approved = False
-                warning = " ".join(plan.warnings) or (
-                    "Esta saída exige recodificação de vídeo, com maior uso de CPU/tempo "
-                    "e possível perda de qualidade."
-                )
-                self.transcode_confirmation.emit(metadata.title, warning, self._generation)
-                self._confirmation.wait()
-                if not self._transcode_approved:
-                    lines.append("vídeo não iniciado: recodificação não confirmada")
-                else:
-                    lines.append(_run_video(self._generate_video, metadata, plan, True))
-            else:
-                lines.append(_run_video(self._generate_video, metadata, plan, False))
-        if self._make_mp3:
-            lines.append(_run_mp3(self._generate_mp3, metadata, self._mp3_profile))
-        return tuple(lines)
 
 
 class MediaPanel(QWidget):
@@ -206,36 +119,34 @@ class MediaPanel(QWidget):
 
     state_changed = Signal(object)
     discovery_completed = Signal(object)
-    generation_completed = Signal(object)
     shutdown_completed = Signal()
 
     def __init__(
         self,
         discover_formats: DiscoverFormatsOperation | None = None,
         plan_video: PlanVideoOperation | None = None,
-        generate_video: GenerateVideoOperation | None = None,
-        generate_mp3: GenerateMP3Operation | None = None,
         cancel: Callable[[], None] | None = None,
         prepare: Callable[[], None] | None = None,
         selected_items: SelectedItemsProvider | None = None,
         enqueue_media: EnqueueMediaOperation | None = None,
         enqueue_exact_media: EnqueueExactMediaOperation | None = None,
         enqueue_media_batch: EnqueueMediaBatchOperation | None = None,
+        enqueue_review: EnqueueReviewOperation | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("mediaPanel")
         self._discover = discover_formats
         self._plan_video = plan_video
-        self._generate_video = generate_video
-        self._generate_mp3 = generate_mp3
         self._cancel = cancel or (lambda: None)
         self._prepare = prepare or (lambda: None)
         self._selected_items = selected_items or (lambda: ())
         self._enqueue_media = enqueue_media
         self._enqueue_exact_media = enqueue_exact_media
         self._enqueue_media_batch = enqueue_media_batch
+        self._enqueue_review = enqueue_review
         self._video: MediaMetadata | None = None
+        self._pending_video: VideoMetadata | None = None
         self._formats: tuple[MediaFormat, ...] = ()
         self._thread: QThread | None = None
         self._worker: _MediaWorker | None = None
@@ -251,6 +162,7 @@ class MediaPanel(QWidget):
         self.discover_button = QPushButton("Analisar formatos reais")
         self.discover_button.setObjectName("discoverMediaFormats")
         self.discover_button.setAccessibleName("Analisar formatos reais disponíveis")
+        self.discover_button.setIcon(themed_icon("ri.search-line"))
         self.profile_combo = QComboBox()
         self.profile_combo.setObjectName("mediaVideoProfile")
         self.profile_combo.setAccessibleName("Qualidade e formato do vídeo")
@@ -273,18 +185,16 @@ class MediaPanel(QWidget):
         self.warning_label = QLabel()
         self.warning_label.setObjectName("mediaWarning")
         self.warning_label.setWordWrap(True)
-        self.start_button = QPushButton("Gerar para o vídeo")
-        self.start_button.setObjectName("generateIndividualMedia")
-        self.batch_button = QPushButton("Gerar para selecionados")
-        self.batch_button.setObjectName("generateSelectedMedia")
-        self.enqueue_button = QPushButton("Adicionar vídeo à fila")
+        self.enqueue_button = QPushButton("Adicionar à fila")
         self.enqueue_button.setObjectName("enqueueIndividualMedia")
-        self.enqueue_batch_button = QPushButton("Adicionar selecionados à fila")
-        self.enqueue_batch_button.setObjectName("enqueueSelectedMedia")
+        self.enqueue_button.setProperty("primary", True)
+        self.enqueue_button.setIcon(themed_icon("ri.add-line", on_accent=True))
         self.cancel_button = QPushButton("Cancelar")
         self.cancel_button.setObjectName("cancelMedia")
+        self.cancel_button.setIcon(themed_icon("ri.close-line"))
         self.new_button = QPushButton("Nova operação")
         self.new_button.setObjectName("newMediaOperation")
+        self.new_button.setIcon(themed_icon("ri.refresh-line"))
         self.status_label = QLabel(
             "Analise um vídeo ou selecione itens; formatos completos são buscados sob demanda."
         )
@@ -309,10 +219,7 @@ class MediaPanel(QWidget):
         for widget in (
             self.discover_button,
             self.warning_label,
-            self.start_button,
-            self.batch_button,
             self.enqueue_button,
-            self.enqueue_batch_button,
             self.cancel_button,
             self.new_button,
             self.status_label,
@@ -322,10 +229,7 @@ class MediaPanel(QWidget):
             layout.addWidget(widget)
 
         self.discover_button.clicked.connect(self.start_discovery)
-        self.start_button.clicked.connect(self.start_individual)
-        self.batch_button.clicked.connect(self.start_batch)
-        self.enqueue_button.clicked.connect(self.enqueue_individual)
-        self.enqueue_batch_button.clicked.connect(self.enqueue_selected)
+        self.enqueue_button.clicked.connect(self.enqueue_current)
         self.cancel_button.clicked.connect(self.cancel_operation)
         self.new_button.clicked.connect(self.clear_operation)
         self.profile_combo.currentIndexChanged.connect(self._update_warning)
@@ -336,11 +240,21 @@ class MediaPanel(QWidget):
         self._submission.completed.connect(self._submission_completed)
         self._submission.failed.connect(self._submission_failed)
         self._submission.finished.connect(self._submission_finished)
+        self.cancel_button.hide()
+        self.results.setMaximumHeight(160)
 
     @Slot(object)
     def set_video(self, metadata: object) -> None:
-        if not isinstance(metadata, VideoMetadata) or self._is_running():
+        if not isinstance(metadata, VideoMetadata):
             return
+        if self.is_busy():
+            self._pending_video = metadata
+            self.cancel_operation()
+            return
+        self._apply_video(metadata)
+
+    def _apply_video(self, metadata: VideoMetadata) -> None:
+        self._pending_video = None
         self._generation += 1
         self._video = _metadata_from_video(metadata)
         self._formats = ()
@@ -349,6 +263,25 @@ class MediaPanel(QWidget):
         self.status_label.setText("Vídeo pronto para analisar formatos sob demanda.")
         self.results.clear()
         self._set_state(MediaPanelState.IDLE)
+
+    def apply_defaults(self, config: AppConfig) -> bool:
+        if self.is_busy():
+            return False
+        profile = VideoProfileRequest(config.default_video_profile)
+        profile_index = self.profile_combo.findData(profile)
+        if profile_index >= 0:
+            self.profile_combo.setCurrentIndex(profile_index)
+        bitrate_index = self.bitrate_combo.findData(config.default_mp3_bitrate)
+        if bitrate_index >= 0:
+            self.bitrate_combo.setCurrentIndex(bitrate_index)
+        self.cover_checkbox.setChecked(config.default_embed_thumbnail)
+        return True
+
+    def refresh_actions(self) -> None:
+        self._apply_controls()
+
+    def is_busy(self) -> bool:
+        return self._is_running() or self._submission.running
 
     @Slot()
     def start_discovery(self) -> None:
@@ -365,76 +298,15 @@ class MediaPanel(QWidget):
         self._set_state(MediaPanelState.DISCOVERING)
 
     @Slot()
-    def start_individual(self) -> None:
-        if self._is_running() or self._video is None:
-            if self._video is None:
-                self._fail_locally("Analise primeiro um vídeo individual.")
-            return
-        make_video, make_mp3 = self._requested_outputs()
-        if not make_video and not make_mp3:
-            self._fail_locally("Escolha vídeo e/ou MP3.")
-            return
-        choice = self._selected_choice()
-        if make_video and choice is None:
-            self._fail_locally("Analise os formatos e escolha uma qualidade real de vídeo.")
-            return
-        if make_video and self._generate_video is None:
-            self._fail_locally("A geração de vídeo não está disponível.")
-            return
-        if make_mp3 and self._generate_mp3 is None:
-            self._fail_locally("A geração de MP3 não está disponível.")
-            return
-        self.results.clear()
-        self._start_worker(
-            "individual",
-            video=self._video,
-            plan=choice.plan if choice is not None else None,
-            make_video=make_video,
-            make_mp3=make_mp3,
-            mp3_profile=self._mp3_profile(),
-        )
-        self._set_state(MediaPanelState.PROCESSING)
-
-    @Slot()
-    def start_batch(self) -> None:
-        if self._is_running():
-            return
-        items = tuple(self._selected_items())
-        if not items:
-            self._fail_locally("Não há vídeos selecionados na análise de origem.")
-            return
-        make_video, make_mp3 = self._requested_outputs()
-        if not make_video and not make_mp3:
-            self._fail_locally("Escolha vídeo e/ou MP3.")
-            return
-        request = self._selected_request()
-        if make_video and (
-            self._discover is None or self._plan_video is None or self._generate_video is None
-        ):
-            self._fail_locally("A geração de vídeo não está disponível.")
-            return
-        if make_mp3 and self._generate_mp3 is None:
-            self._fail_locally("A geração de MP3 não está disponível.")
-            return
-        self.results.clear()
-        self.progress.setRange(0, len(items))
-        self.progress.setValue(0)
-        self._start_worker(
-            "batch",
-            items=items,
-            request=request,
-            make_video=make_video,
-            make_mp3=make_mp3,
-            mp3_profile=self._mp3_profile(),
-        )
-        self._set_state(MediaPanelState.BATCH)
-
-    @Slot()
     def enqueue_individual(self) -> None:
         if (
             self._is_busy()
             or self._video is None
-            or (self._enqueue_media is None and self._enqueue_exact_media is None)
+            or (
+                self._enqueue_review is None
+                and self._enqueue_media is None
+                and self._enqueue_exact_media is None
+            )
         ):
             if self._video is None:
                 self._fail_locally("Analise primeiro um vídeo individual.")
@@ -452,6 +324,12 @@ class MediaPanel(QWidget):
             confirmed = self._confirm_queue_transcode()
         if not confirmed:
             return
+        if not confirm_review(
+            self,
+            self._review_lines(make_video, make_mp3, choice),
+            intro=f"{self._video.title}",
+        ):
+            return
         arguments = (
             self._video,
             choice.plan if make_video and choice is not None else None,
@@ -460,6 +338,8 @@ class MediaPanel(QWidget):
         )
 
         def submit() -> object:
+            if self._enqueue_review is not None:
+                return self._enqueue_review(single_media_intent(*arguments, tuple(self._formats)))
             if self._enqueue_exact_media is not None:
                 return self._enqueue_exact_media(*arguments, self._formats)
             assert self._enqueue_media is not None
@@ -469,6 +349,14 @@ class MediaPanel(QWidget):
         self._submission_expected_count = 1
         self._submission.start(submit)
         self._apply_controls()
+
+    @Slot()
+    def enqueue_current(self) -> None:
+        """Use one primary action for either the current selection or one video."""
+        if tuple(self._selected_items()):
+            self.enqueue_selected()
+        else:
+            self.enqueue_individual()
 
     @Slot()
     def enqueue_selected(self) -> None:
@@ -484,6 +372,12 @@ class MediaPanel(QWidget):
             return
         confirmed = not make_video or self._confirm_queue_transcode()
         if not confirmed:
+            return
+        if not confirm_review(
+            self,
+            self._review_lines(make_video, make_mp3, None),
+            intro=f"{len(items)} vídeo(s) selecionado(s)",
+        ):
             return
         enqueue_batch = self._enqueue_media_batch
         assert enqueue_batch is not None
@@ -518,6 +412,7 @@ class MediaPanel(QWidget):
 
     @Slot()
     def _submission_finished(self) -> None:
+        self._apply_pending_video()
         self._apply_controls()
         self.shutdown_completed.emit()
         if self._close_after_shutdown:
@@ -539,9 +434,6 @@ class MediaPanel(QWidget):
     def cancel_operation(self) -> None:
         if not self._is_running() or self.state is MediaPanelState.CANCELLING:
             return
-        worker = self._worker
-        if worker is not None:
-            worker.resolve_transcode(False)
         self._set_state(MediaPanelState.CANCELLING)
         self._cancel()
 
@@ -565,59 +457,33 @@ class MediaPanel(QWidget):
         self._generation += 1
         worker = self._worker
         if worker is not None:
-            worker.resolve_transcode(False)
             with suppress(RuntimeError):
                 worker.completed.disconnect(self._complete)
             with suppress(RuntimeError):
                 worker.failed.disconnect(self._fail)
-            with suppress(RuntimeError):
-                worker.progress.disconnect(self._progress)
-            with suppress(RuntimeError):
-                worker.transcode_confirmation.disconnect(self._confirm_transcode)
         thread.requestInterruption()
         thread.quit()
         return False
 
-    def _start_worker(
-        self,
-        kind: str,
-        *,
-        video: MediaMetadata | None = None,
-        items: Sequence[SourceItem] = (),
-        request: VideoProfileRequest | None = None,
-        plan: VideoOutputPlan | None = None,
-        make_video: bool = False,
-        make_mp3: bool = False,
-        mp3_profile: MP3Profile | None = None,
-    ) -> None:
+    def _start_worker(self, _kind: str, *, video: MediaMetadata | None = None) -> None:
         assert self._discover is not None
         assert self._plan_video is not None
+        assert video is not None
         self._generation += 1
         generation = self._generation
         thread = QThread(self)
         worker = _MediaWorker(
-            kind=kind,
             generation=generation,
             prepare=self._prepare,
             discover=self._discover,
             plan_video=self._plan_video,
-            generate_video=self._generate_video,
-            generate_mp3=self._generate_mp3,
             video=video,
-            items=items,
-            request=request,
-            plan=plan,
-            make_video=make_video,
-            make_mp3=make_mp3,
-            mp3_profile=mp3_profile,
         )
         worker.moveToThread(thread)
         thread.setProperty("mediaGeneration", generation)
         thread.started.connect(worker.run)
         worker.completed.connect(self._complete)
         worker.failed.connect(self._fail)
-        worker.progress.connect(self._progress)
-        worker.transcode_confirmation.connect(self._confirm_transcode)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(self._thread_done)
@@ -629,42 +495,28 @@ class MediaPanel(QWidget):
     def _complete(self, value: object, generation: int, kind: str) -> None:
         if generation != self._generation or self.state is MediaPanelState.CANCELLING:
             return
-        if kind == "discover":
-            if not isinstance(value, tuple) or len(value) != 2:
-                self._fail(None, generation)
-                return
-            raw_formats, raw_choices = value
-            if not isinstance(raw_formats, tuple) or not isinstance(raw_choices, tuple):
-                self._fail(None, generation)
-                return
-            self._formats = tuple(item for item in raw_formats if isinstance(item, MediaFormat))
-            choices = tuple(item for item in raw_choices if isinstance(item, _PlanChoice))
-            self.profile_combo.clear()
-            for choice in choices:
-                self.profile_combo.addItem(choice.label, choice)
-            if choices:
-                self.profile_combo.setCurrentIndex(0)
-                self.status_label.setText(
-                    f"{len(self._formats)} formato(s) real(is); "
-                    f"{len(choices)} opção(ões) utilizável(is)."
-                )
-                self._set_state(MediaPanelState.READY)
-            else:
-                self._fail_locally("Nenhuma combinação de vídeo utilizável foi encontrada.")
-            self.discovery_completed.emit(self._formats)
-            return
-        if not isinstance(value, (tuple, list)):
+        if kind != "discover" or not isinstance(value, tuple) or len(value) != 2:
             self._fail(None, generation)
             return
-        lines = tuple(str(line) for line in value)
-        self.results.setPlainText("\n".join(lines))
-        self.status_label.setText(
-            "Lote concluído com resultados independentes."
-            if kind == "batch"
-            else "Operação de mídia concluída."
-        )
-        self._set_state(MediaPanelState.COMPLETED)
-        self.generation_completed.emit(value)
+        raw_formats, raw_choices = value
+        if not isinstance(raw_formats, tuple) or not isinstance(raw_choices, tuple):
+            self._fail(None, generation)
+            return
+        self._formats = tuple(item for item in raw_formats if isinstance(item, MediaFormat))
+        choices = tuple(item for item in raw_choices if isinstance(item, _PlanChoice))
+        self.profile_combo.clear()
+        for choice in choices:
+            self.profile_combo.addItem(choice.label, choice)
+        if choices:
+            self.profile_combo.setCurrentIndex(0)
+            self.status_label.setText(
+                f"{len(self._formats)} formato(s) real(is); "
+                f"{len(choices)} opção(ões) utilizável(is)."
+            )
+            self._set_state(MediaPanelState.READY)
+        else:
+            self._fail_locally("Nenhuma combinação de vídeo utilizável foi encontrada.")
+        self.discovery_completed.emit(self._formats)
 
     @Slot(object, int)
     def _fail(self, error: object, generation: int) -> None:
@@ -673,35 +525,10 @@ class MediaPanel(QWidget):
         message = (
             error.user_message
             if isinstance(error, MediaError)
-            else "Ocorreu uma falha interna durante a operação de mídia."
+            else "Ocorreu uma falha interna durante a análise de formatos."
         )
         self.status_label.setText(message)
         self._set_state(MediaPanelState.FAILED)
-
-    @Slot(int, int, str, int)
-    def _progress(self, current: int, total: int, line: str, generation: int) -> None:
-        if generation != self._generation or self.state is MediaPanelState.CANCELLING:
-            return
-        self.progress.setRange(0, total)
-        self.progress.setValue(current)
-        self.status_label.setText(f"Processando lote sequencial: {current}/{total}")
-        self.results.appendPlainText(line)
-
-    @Slot(str, str, int)
-    def _confirm_transcode(self, title: str, warning: str, generation: int) -> None:
-        worker = self._worker
-        if generation != self._generation or worker is None:
-            if worker is not None:
-                worker.resolve_transcode(False)
-            return
-        answer = QMessageBox.warning(
-            self,
-            "Recodificação de vídeo necessária",
-            f"{title}\n\n{warning}\n\nDeseja continuar?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        worker.resolve_transcode(answer == QMessageBox.StandardButton.Yes)
 
     @Slot()
     def _thread_done(self) -> None:
@@ -710,21 +537,28 @@ class MediaPanel(QWidget):
             return
         thread = sender
         generation = thread.property("mediaGeneration")
-        thread.deleteLater()
         if self._thread is not thread:
+            thread.deleteLater()
             return
         was_cancelling = self.state is MediaPanelState.CANCELLING or generation != self._generation
-        self._thread = None
-        self._worker = None
         if was_cancelling:
             self.status_label.setText("Operação de mídia cancelada.")
             self._set_state(MediaPanelState.CANCELLED)
         else:
             self._apply_controls()
+        self._worker = None
+        self._thread = None
+        thread.deleteLater()
+        self._apply_pending_video()
         self.shutdown_completed.emit()
         if self._close_after_shutdown:
             self._close_after_shutdown = False
             QTimer.singleShot(0, self.close)
+
+    def _apply_pending_video(self) -> None:
+        pending = self._pending_video
+        if pending is not None and not self.is_busy():
+            self._apply_video(pending)
 
     def _requested_outputs(self) -> tuple[bool, bool]:
         return self.video_checkbox.isChecked(), self.mp3_checkbox.isChecked()
@@ -753,6 +587,28 @@ class MediaPanel(QWidget):
         )
         self.profile_combo.setCurrentIndex(0)
 
+    def _review_lines(
+        self, make_video: bool, make_mp3: bool, choice: _PlanChoice | None
+    ) -> list[tuple[str, str]]:
+        lines: list[tuple[str, str]] = []
+        if make_video:
+            quality = (
+                f"{choice.plan.target_height}p"
+                if choice is not None
+                else self.profile_combo.currentText()
+            )
+            lines.append(("Vídeo", quality))
+        if make_mp3:
+            profile = self._mp3_profile()
+            detail = f"{int(profile.bitrate)} kbps"
+            if profile.embed_thumbnail:
+                detail += " · com capa"
+            lines.append(("MP3", detail))
+        warnings = self.warning_label.text().strip()
+        if warnings:
+            lines.append(("Avisos", warnings))
+        return lines
+
     def _mp3_profile(self) -> MP3Profile:
         value = self.bitrate_combo.currentData()
         bitrate = value if isinstance(value, MP3Bitrate) else MP3Bitrate.KBPS_192
@@ -773,12 +629,8 @@ class MediaPanel(QWidget):
         self.state = state
         if state is MediaPanelState.DISCOVERING:
             self.status_label.setText("Analisando formatos reais disponíveis…")
-        elif state is MediaPanelState.PROCESSING:
-            self.status_label.setText("Processando mídia…")
-        elif state is MediaPanelState.BATCH:
-            self.status_label.setText("Preparando lote sequencial…")
         elif state is MediaPanelState.CANCELLING:
-            self.status_label.setText("Cancelando operação de mídia…")
+            self.status_label.setText("Cancelando análise de formatos…")
         self._apply_controls()
         self.state_changed.emit(state)
 
@@ -787,6 +639,10 @@ class MediaPanel(QWidget):
         running = self._is_busy()
         make_video, make_mp3 = self._requested_outputs()
         has_choice = self._selected_choice() is not None
+        selected_count = len(tuple(self._selected_items()))
+        self.enqueue_button.setText(
+            f"Adicionar {selected_count} itens à fila" if selected_count > 1 else "Adicionar à fila"
+        )
         self.discover_button.setEnabled(
             not running and self._video is not None and self._discover is not None
         )
@@ -795,25 +651,35 @@ class MediaPanel(QWidget):
         self.mp3_checkbox.setEnabled(not running)
         self.bitrate_combo.setEnabled(not running and make_mp3)
         self.cover_checkbox.setEnabled(not running and make_mp3)
-        self.start_button.setEnabled(
-            not running and self._video is not None and (make_mp3 or (make_video and has_choice))
-        )
-        self.batch_button.setEnabled(not running and (make_video or make_mp3))
-        self.enqueue_button.setEnabled(
-            not running
-            and (self._enqueue_media is not None or self._enqueue_exact_media is not None)
+        can_enqueue_selected = selected_count > 0 and self._enqueue_media_batch is not None
+        can_enqueue_individual = (
+            (
+                self._enqueue_review is not None
+                or self._enqueue_media is not None
+                or self._enqueue_exact_media is not None
+            )
             and self._video is not None
             and (make_mp3 or (make_video and has_choice))
         )
-        self.enqueue_batch_button.setEnabled(
-            not running and self._enqueue_media_batch is not None and (make_video or make_mp3)
+        self.enqueue_button.setEnabled(
+            not running
+            and (make_video or make_mp3)
+            and (can_enqueue_selected or can_enqueue_individual)
         )
-        self.cancel_button.setEnabled(running and self.state is not MediaPanelState.CANCELLING)
+        cancellable = self._is_running() and self.state is not MediaPanelState.CANCELLING
+        self.cancel_button.setVisible(cancellable)
+        self.cancel_button.setEnabled(cancellable)
         self.new_button.setEnabled(not running)
         self.progress.setVisible(running)
-        if running and self.state is not MediaPanelState.BATCH:
+        if running:
             self.progress.setRange(0, 0)
         self._update_warning()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._apply_controls()
+        if self._video is None and not tuple(self._selected_items()):
+            self.status_label.setText("Selecione pelo menos um item ou analise um vídeo.")
 
     @Slot()
     def _update_warning(self) -> None:
@@ -925,53 +791,3 @@ def _metadata_from_video(value: VideoMetadata) -> MediaMetadata:
         duration_seconds=value.duration_seconds,
         thumbnail_url=value.thumbnail_url,
     )
-
-
-def _metadata_from_source(value: SourceItem) -> MediaMetadata:
-    return MediaMetadata(
-        video_id=value.video_id,
-        title=value.title,
-        upload_date=value.upload_date,
-        source_url=value.url,
-        duration_seconds=value.duration_seconds,
-    )
-
-
-def _run_video(
-    operation: GenerateVideoOperation | None,
-    metadata: MediaMetadata,
-    plan: VideoOutputPlan,
-    transcode_confirmed: bool,
-) -> str:
-    if operation is None:
-        return "vídeo indisponível"
-    try:
-        result = operation(metadata, plan, transcode_confirmed)
-    except MediaError as exc:
-        return f"vídeo: {exc.user_message}"
-    return f"vídeo: {_format_result(result)}"
-
-
-def _run_mp3(
-    operation: GenerateMP3Operation | None,
-    metadata: MediaMetadata,
-    profile: MP3Profile | None,
-) -> str:
-    if operation is None or profile is None:
-        return "MP3 indisponível"
-    try:
-        result = operation(metadata, profile)
-    except MediaError as exc:
-        return f"MP3: {exc.user_message}"
-    return f"MP3: {_format_result(result)}"
-
-
-def _format_result(value: object) -> str:
-    error = getattr(value, "error", None)
-    if isinstance(error, MediaError):
-        return error.user_message
-    for attribute in ("relative_path", "path", "final_path", "output_path"):
-        path = getattr(value, attribute, None)
-        if path is not None:
-            return str(path)
-    return str(value)

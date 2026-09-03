@@ -73,7 +73,13 @@ def validate_media(
             errors.append("ffprobe nao encontrado")
         return ValidationResult(False, media_type, str(path), checks, errors=tuple(errors))
     completed = subprocess.run(
-        build_ffprobe_args(ffprobe, path), capture_output=True, text=True, timeout=30, check=False
+        build_ffprobe_args(ffprobe, path),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
     )
     if completed.returncode != 0:
         errors.append("ffprobe nao conseguiu ler o arquivo")

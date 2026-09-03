@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateEdit,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -37,6 +38,7 @@ from noxflow.ports.history import (
     HistoryRowSnapshot,
     HistoryUiFacade,
 )
+from noxflow.presentation.theme import icon as themed_icon
 
 
 class HistoryColumn(IntEnum):
@@ -267,27 +269,31 @@ class HistoryPageWidget(QWidget):
         self.status.setObjectName("historyStatus")
         self.open_file_button = QPushButton("Abrir arquivo")
         self.open_file_button.setObjectName("historyOpenFile")
+        self.open_file_button.setIcon(themed_icon("ri.file-3-line"))
         self.open_folder_button = QPushButton("Abrir pasta")
         self.open_folder_button.setObjectName("historyOpenFolder")
+        self.open_folder_button.setIcon(themed_icon("ri.folder-open-line"))
         self.open_file_button.setEnabled(False)
         self.open_folder_button.setEnabled(False)
 
-        filters = QHBoxLayout()
-        for widget in (
-            self.search,
-            self.type_filter,
-            self.state_filter,
-            self.from_enabled,
-            self.from_date,
-            self.until_enabled,
-            self.until_date,
-        ):
-            filters.addWidget(widget)
+        filters = QGridLayout()
+        filters.setHorizontalSpacing(8)
+        filters.setVerticalSpacing(8)
+        filters.addWidget(self.search, 0, 0, 1, 2)
+        filters.addWidget(self.type_filter, 1, 0)
+        filters.addWidget(self.state_filter, 1, 1)
+        filters.addWidget(self.from_enabled, 2, 0)
+        filters.addWidget(self.from_date, 2, 1)
+        filters.addWidget(self.until_enabled, 3, 0)
+        filters.addWidget(self.until_date, 3, 1)
+        filters.setColumnStretch(0, 1)
+        filters.setColumnStretch(1, 1)
         actions = QHBoxLayout()
         actions.addWidget(self.status, 1)
         actions.addWidget(self.open_file_button)
         actions.addWidget(self.open_folder_button)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(filters)
         layout.addWidget(self.table, 1)
         layout.addLayout(actions)
@@ -317,6 +323,7 @@ class HistoryPageWidget(QWidget):
 
     @Slot()
     def refresh(self) -> None:
+        self._search_timer.stop()
         zone = datetime.now().astimezone().tzinfo
         start = (
             datetime.combine(_python_date(self.from_date.date()), time.min, tzinfo=zone)

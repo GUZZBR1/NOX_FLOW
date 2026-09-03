@@ -4,9 +4,11 @@ import importlib
 import os
 import platform
 import shutil
+import subprocess
 from pathlib import Path
 
 from noxflow import __version__
+from noxflow.adapters.media.ytdlp_command import ytdlp_helper_path
 from noxflow.config.models import AppPaths
 from noxflow.domain.diagnostics import (
     DatabaseDiagnostic,
@@ -82,6 +84,31 @@ class SystemDiagnosticCollector:
 
     @staticmethod
     def _inspect_ytdlp() -> ToolDiagnostic:
+        helper = ytdlp_helper_path()
+        if helper is not None:
+            if not helper.is_file():
+                return ToolDiagnostic("yt-dlp", False, detail="helper não encontrado na instalação")
+            try:
+                completed = subprocess.run(
+                    [str(helper), "--version"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5.0,
+                    check=False,
+                    creationflags=0x08000000 if os.name == "nt" else 0,
+                )
+            except subprocess.TimeoutExpired:
+                return ToolDiagnostic("yt-dlp", False, detail="tempo limite excedido")
+            except OSError as error:
+                return ToolDiagnostic("yt-dlp", False, detail=type(error).__name__)
+            version_lines = completed.stdout.strip().splitlines()
+            if completed.returncode == 0 and version_lines:
+                return ToolDiagnostic(
+                    "yt-dlp", True, version=version_lines[0], location=_safe_path(helper)
+                )
+            return ToolDiagnostic("yt-dlp", False, detail="o helper retornou erro")
         try:
             module = importlib.import_module("yt_dlp.version")
             version = str(getattr(module, "__version__", "desconhecida"))

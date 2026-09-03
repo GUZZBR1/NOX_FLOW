@@ -33,6 +33,7 @@ from PySide6.QtGui import QColor, QStandardItem  # noqa: F401  (kept for tests)
 from noxflow.domain.selection import SelectionModel
 from noxflow.domain.source import LocalItemState, SourceItem
 from noxflow.domain.video import Availability
+from noxflow.presentation import theme
 
 
 class SourceColumn(int, Enum):
@@ -231,9 +232,9 @@ class SourceTableModel(QAbstractTableModel):
                 Availability.UNAVAILABLE,
                 Availability.NEEDS_AUTH,
             }:
-                return QColor("#a40000")
+                return QColor(theme.ERROR)
             if item.availability in {Availability.UNLISTED}:
-                return QColor("#7a5900")
+                return QColor(theme.WARNING)
         return None
 
     def setData(

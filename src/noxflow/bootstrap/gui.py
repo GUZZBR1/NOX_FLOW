@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import os
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from noxflow import __version__
+from noxflow.adapters.filesystem.instance_lock import InstanceAlreadyRunningError
+from noxflow.adapters.filesystem.paths import FixedPathProvider
 from noxflow.application.diagnostics import recent_log_summary
 from noxflow.bootstrap.container import Foundation, build_foundation
 from noxflow.bootstrap.error_reporting import log_exception_if_configured
@@ -25,7 +29,7 @@ def main() -> int:
     apply_product_theme(app)
     foundation: Foundation | None = None
     try:
-        foundation = build_foundation()
+        foundation = build_foundation(_rc_smoke_path_provider())
         install_exception_handler()
 
         def open_logs() -> None:
@@ -44,13 +48,10 @@ def main() -> int:
             foundation.transcripts,
             media_discover_formats=foundation.media.discover_formats,
             media_plan_video=foundation.media.plan_video,
-            media_generate_video=lambda metadata, plan, confirmed: foundation.media.generate_video(
-                metadata, plan, transcode_confirmed=confirmed
-            ),
-            media_generate_mp3=foundation.media.generate_mp3,
             media_cancel=foundation.media.cancel,
             media_prepare=foundation.media.prepare,
             queue=foundation.queue,
+            enqueue_review=foundation.queue.enqueue_review,
             enqueue_exact_media=lambda metadata, plan, mp3, confirmed, formats: (
                 foundation.queue.enqueue_media(
                     metadata,
@@ -78,6 +79,13 @@ def main() -> int:
         app.aboutToQuit.connect(foundation.close)
         window.show()
         return app.exec()
+    except InstanceAlreadyRunningError:
+        QMessageBox.warning(
+            None,
+            "NoxFlow já está aberto",
+            "Outra instância do NoxFlow já está usando estes dados.",
+        )
+        return 1
     except Exception:
         log_exception_if_configured("Falha durante a inicialização do NoxFlow")
         QMessageBox.critical(
@@ -88,6 +96,28 @@ def main() -> int:
         if foundation is not None:
             foundation.close()
         return 1
+
+
+def _rc_smoke_path_provider() -> FixedPathProvider | None:
+    """Isolate writable state for an auditable installed-executable smoke.
+
+    Source runs ignore this boundary. Frozen runs require an explicit absolute
+    path outside the installed program directory, so normal users retain the
+    standard Windows locations and the release audit cannot write into {app}.
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    raw_root = os.environ.get("NOXFLOW_RC_SMOKE_ROOT", "").strip()
+    if not raw_root:
+        return None
+    candidate = Path(raw_root)
+    if not candidate.is_absolute():
+        raise RuntimeError("NOXFLOW_RC_SMOKE_ROOT must be an absolute path")
+    root = candidate.resolve()
+    program_directory = Path(sys.executable).resolve().parent
+    if root == program_directory or program_directory in root.parents:
+        raise RuntimeError("NOXFLOW_RC_SMOKE_ROOT must be outside the program directory")
+    return FixedPathProvider(root)
 
 
 if __name__ == "__main__":
