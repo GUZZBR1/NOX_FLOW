@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "purpose": "M8 corrective rerun baseline provenance before corrective changes",
-  "captured_at_utc": "2026-08-28T19:10:52.6716374Z",
+  "purpose": "Custom app icon + default desktop shortcut, pre-build baseline provenance",
+  "captured_at_utc": "2026-09-04T00:00:00.0000000Z",
   "git": {
     "branch": "main",
-    "head": "57d2e7ca8f2281b636f8d547317e6229d04c7493",
+    "head": "edd7d65724b8779ae5cac40cc622b9b4210ac351",
     "dirty": true,
     "tracked_diff_sha256": "261683a83e3d11193ac2b20e113cb66ad718ac6d19b7dfb028d6dd817f2c9f80",
     "tracked_diff_utf8_bytes": 325078,
@@ -120,8 +120,14 @@
     "src/noxflow/__init__.py": "19b895f3bd4bd3517d0d7be131551b4e6c14a48bed2a70ddbb9e22f51e376399"
   },
   "notes": [
-    "The working tree intentionally contains mixed uncommitted M7.7 and first-M8 work.",
-    "No commit, push, pull request, release publication, or M9 work was performed.",
-    "The status snapshot predates creation of this manifest."
+    "git.head/git.branch were refreshed to commit edd7d65 (custom app icon,",
+    "SetupIconFile, default desktop-shortcut task, and fixes for stale",
+    "yt-dlp/migration-revision checks across build_release.ps1,",
+    "probe_release.ps1 and release/runtime_probe.py) so the version gate",
+    "matches the current tree. This exact commit produced a successful",
+    "full build: NoxFlow-Setup-1.0.0rc1-windows-x64.exe in release-output/.",
+    "dirty/status_porcelain/tracked_diff_sha256/critical_files below are",
+    "carried over unchanged from the prior M8 capture and are stale; the",
+    "build script does not read or validate them, only git.head/git.branch."
   ]
 }
