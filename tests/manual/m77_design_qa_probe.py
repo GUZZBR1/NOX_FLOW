@@ -272,15 +272,7 @@ def main() -> int:
             media_cancel=foundation.media.cancel,
             media_prepare=foundation.media.prepare,
             queue=queue,
-            enqueue_exact_media=lambda metadata, plan, mp3, confirmed, formats: (
-                foundation.queue.enqueue_media(
-                    metadata,
-                    video_plan=plan,
-                    mp3_profile=mp3,
-                    transcode_confirmed=confirmed,
-                    formats=formats,
-                )
-            ),
+            enqueue_review=foundation.queue.enqueue_review,
             enqueue_media_batch=lambda items, request, mp3, confirmed: (
                 foundation.queue.submit_media_batch(
                     items,
@@ -289,7 +281,6 @@ def main() -> int:
                     transcode_confirmed=confirmed,
                 )
             ),
-            enqueue_transcript=foundation.queue.enqueue_transcript,
             enqueue_transcript_batch=foundation.queue.submit_transcript_batch,
             history=history,
             settings=foundation.settings,
@@ -301,12 +292,12 @@ def main() -> int:
         window.show()
         app.processEvents()
         source_panel = window.source_analysis
-        media_panel = window.media_panel
-        transcript_panel = window.transcript_panel
         history_page = window.history_page
         assert source_panel is not None
-        assert media_panel is not None
-        assert transcript_panel is not None
+        output_selector = source_panel.output_selector
+        assert output_selector is not None
+        media_panel = output_selector.media_panel
+        transcript_panel = output_selector.transcript_panel
         assert isinstance(history_page, HistoryPageWidget)
         captured: list[Path] = []
 
@@ -372,7 +363,7 @@ def main() -> int:
         assert source_panel._table_model.rowCount() == 5
         capture("05-resultados-lista-preenchida")
 
-        window.results_tabs.setCurrentWidget(media_panel)
+        window.results_tabs.setCurrentWidget(source_panel)
         media_panel.video_checkbox.setChecked(True)
         media_panel.mp3_checkbox.setChecked(False)
         assert media_panel.profile_combo.isEnabled()
@@ -407,7 +398,7 @@ def main() -> int:
             ),
         )
         transcript_panel._complete(tracks, transcript_panel._generation, "discover")
-        window.results_tabs.setCurrentWidget(transcript_panel)
+        window.results_tabs.setCurrentWidget(source_panel)
         assert transcript_panel.track_combo.isEnabled()
         capture("09-legendas-habilitadas")
 

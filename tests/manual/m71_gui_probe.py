@@ -173,15 +173,7 @@ def main() -> int:
             media_cancel=foundation.media.cancel,
             media_prepare=foundation.media.prepare,
             queue=queue_probe,
-            enqueue_exact_media=lambda metadata, plan, mp3, confirmed, formats: (
-                foundation.queue.enqueue_media(
-                    metadata,
-                    video_plan=plan,
-                    mp3_profile=mp3,
-                    transcode_confirmed=confirmed,
-                    formats=formats,
-                )
-            ),
+            enqueue_review=foundation.queue.enqueue_review,
             enqueue_media_batch=lambda items, request, mp3, confirmed: (
                 foundation.queue.submit_media_batch(
                     items,
@@ -190,7 +182,6 @@ def main() -> int:
                     transcode_confirmed=confirmed,
                 )
             ),
-            enqueue_transcript=foundation.queue.enqueue_transcript,
             enqueue_transcript_batch=foundation.queue.submit_transcript_batch,
             history=foundation.history,
             settings=foundation.settings,
@@ -236,22 +227,41 @@ def main() -> int:
         window.queue_panel.refresh()
         app.processEvents()
 
+        # The unified output chooser (Legenda/Vídeo/Áudio) reveals its
+        # transcript/media config only once the matching checkbox is
+        # checked; check "Tudo" on both the single-video and the
+        # playlist/channel instance so every essential control below is
+        # actually visible for this reachability sweep, matching what a
+        # user who wants every output would see.
+        selectors = [window.video_analysis.output_selector]
+        if window.source_analysis is not None:
+            selectors.append(window.source_analysis.output_selector)
+        for selector in selectors:
+            if selector is not None:
+                selector.all_checkbox.setChecked(True)
+        app.processEvents()
+
         page_widgets = {
             "Início": ("homeUrl", "homeAnalyze"),
             "Resultados": (
+                # Both the video-mode and the playlist/channel-mode output
+                # selector reuse the same child object names, so
+                # ``findChild`` below resolves to whichever comes first in
+                # the tree (the video tab's instance); these entries are
+                # listed before the source-tab switch further down so the
+                # "Vídeo individual" tab is still current when they resolve.
                 "videoUrl",
                 "analyzeVideo",
+                "discoverTranscripts",
+                "transcriptTrack",
+                "transcriptFormat",
+                "discoverMediaFormats",
+                "mediaVideoProfile",
+                "enqueueOutputs",
                 "sourceUrl",
                 "analyzeSource",
                 "sourceTable",
                 "selectAllVisible",
-                "discoverTranscripts",
-                "transcriptTrack",
-                "transcriptFormat",
-                "enqueueTranscript",
-                "discoverMediaFormats",
-                "mediaVideoProfile",
-                "enqueueIndividualMedia",
             ),
             "Downloads": (
                 "downloadsSearch",

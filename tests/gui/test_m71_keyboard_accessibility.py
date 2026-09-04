@@ -226,7 +226,7 @@ def _report() -> DiagnosticReport:
         python_architecture="64bit",
         operating_system="test",
         tools=(),
-        database=DatabaseDiagnostic(True, "0004_m6_queue", 4),
+        database=DatabaseDiagnostic(True, "0005_queue_technical_detail", 5),
         paths=(),
     )
 
@@ -356,13 +356,18 @@ def test_results_tabs_are_selected_and_changed_with_keyboard_only(qtbot: QtBot) 
 
     QTest.keySequence(window, QKeySequence("Ctrl+2"))
     assert window.pages.currentIndex() == window._page_indexes["Resultados"]
-    assert window.results_tabs.count() == 2
-    window.results_tabs.tabBar().setFocus()
-    qtbot.waitUntil(window.results_tabs.tabBar().hasFocus)
+    # No playlist/channel panel was wired here, so only "Vídeo individual"
+    # exists; the unified output chooser lives inside it rather than in a
+    # separate "Vídeo e MP3" tab, so keyboard reachability is checked there.
+    assert window.results_tabs.count() == 1
+    selector = window.video_analysis.output_selector
+    assert selector is not None
+    selector.video_checkbox.setFocus()
+    qtbot.waitUntil(selector.video_checkbox.hasFocus)
 
-    QTest.keyClick(window.results_tabs.tabBar(), Qt.Key.Key_Right)
+    QTest.keyClick(selector.video_checkbox, Qt.Key.Key_Space)
 
-    assert window.results_tabs.currentWidget() is window.media_panel
+    assert selector.video_checkbox.isChecked()
 
 
 def test_media_output_and_quality_controls_are_configurable_by_keyboard(qtbot: QtBot) -> None:

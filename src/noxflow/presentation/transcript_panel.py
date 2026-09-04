@@ -265,6 +265,48 @@ class TranscriptPanel(QWidget):
         self._start_worker(kind="discover", video=self._video)
         self._set_state(TranscriptPanelState.DISCOVERING)
 
+    def current_subtitle_choice(self) -> tuple[SubtitleTrack, TranscriptFormat] | None:
+        """Read the track/format currently chosen for an individual enqueue, if valid."""
+        track = self.track_combo.currentData()
+        output_format = _selected_format(self.format_combo.currentData())
+        if not isinstance(track, SubtitleTrack) or output_format is None:
+            return None
+        return track, output_format
+
+    def current_batch_policy(self) -> BatchTranscriptPolicy | None:
+        """Read the batch policy currently configured for a selection enqueue, if valid."""
+        output_format = _selected_format(self.format_combo.currentData())
+        track_policy = self.batch_track_policy.currentData()
+        if (
+            output_format is None
+            or not isinstance(track_policy, tuple)
+            or len(track_policy) != 2
+            or not isinstance(track_policy[0], TrackType)
+            or not isinstance(track_policy[1], bool)
+        ):
+            return None
+        language = self.language_combo.currentData()
+        language_mode = None
+        if language == "__all__":
+            from noxflow.application.transcripts import BatchLanguageMode
+
+            language = None
+            language_mode = BatchLanguageMode.ALL
+        if language_mode is not None:
+            return BatchTranscriptPolicy(
+                format=output_format,
+                language_code=language,
+                preferred_track_type=track_policy[0],
+                allow_same_language_type_fallback=track_policy[1],
+                language_mode=language_mode,
+            )
+        return BatchTranscriptPolicy(
+            format=output_format,
+            language_code=language,
+            preferred_track_type=track_policy[0],
+            allow_same_language_type_fallback=track_policy[1],
+        )
+
     @Slot()
     def enqueue_individual(self) -> None:
         if (

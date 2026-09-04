@@ -48,6 +48,7 @@ from noxflow.domain.source import (
 from noxflow.domain.source_url import SourceUrlError
 from noxflow.domain.source_url import parse as parse_source
 from noxflow.domain.video import Availability, VideoUrlError
+from noxflow.presentation.output_selector import OutputSelector
 from noxflow.presentation.source_selection_bar import SourceSelectionBar
 from noxflow.presentation.source_table_model import (
     SourceColumn,
@@ -150,6 +151,7 @@ class SourceAnalysisPanel(QWidget):
         self._close_after_shutdown = False
         self._current_source: SourceRef | None = None
         self._flow_dispatch: Callable[[str], bool] | None = None
+        self.output_selector: OutputSelector | None = None
 
         # ---------- model layer ----------
         self._table_model = SourceTableModel(selection, self)
@@ -280,13 +282,13 @@ class SourceAnalysisPanel(QWidget):
         self.selection_bar.clear_visible_requested.connect(self._clear_visible)
 
         # ---------- assembly ----------
-        layout = QVBoxLayout(self)
-        layout.addLayout(top_form)
-        layout.addLayout(top_buttons)
-        layout.addWidget(self.status_label)
-        layout.addLayout(filters_layout)
-        layout.addWidget(self.table, 1)
-        layout.addWidget(self.selection_bar)
+        self._body_layout = QVBoxLayout(self)
+        self._body_layout.addLayout(top_form)
+        self._body_layout.addLayout(top_buttons)
+        self._body_layout.addWidget(self.status_label)
+        self._body_layout.addLayout(filters_layout)
+        self._body_layout.addWidget(self.table, 1)
+        self._body_layout.addWidget(self.selection_bar)
 
         # ---------- signals ----------
         self.analyze_button.clicked.connect(self.start_analysis)
@@ -404,6 +406,11 @@ class SourceAnalysisPanel(QWidget):
         self.url_input.clear()
         self.status_label.setText("Informe a URL de uma playlist ou canal.")
         self._apply_state(SourceAnalysisState.IDLE)
+
+    def attach_output_selector(self, selector: OutputSelector) -> None:
+        """Embed the unified Legenda/Vídeo/Áudio chooser below the selection bar."""
+        self.output_selector = selector
+        self._body_layout.addWidget(selector)
 
     def selected_items(self) -> tuple[SourceItem, ...]:
         """Return selected M3 items without coupling consumers to the table model."""

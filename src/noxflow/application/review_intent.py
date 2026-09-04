@@ -342,6 +342,37 @@ def single_transcript_intent(
     )
 
 
+def individual_combined_intent(
+    metadata: MediaMetadata,
+    *,
+    video_plan: VideoOutputPlan | None = None,
+    video_formats: tuple[MediaFormat, ...] = (),
+    mp3_profile: MP3Profile | None = None,
+    transcode_confirmed: bool = False,
+    transcript_outputs: tuple[TranscriptOutput, ...] = (),
+) -> ReviewIntent:
+    """Freeze one video's subtitle, video and audio choices together as a single job.
+
+    Unlike :func:`single_media_intent`/:func:`single_transcript_intent`, which each
+    freeze one output kind in isolation, this combines whichever of the three the
+    user selected in the unified output chooser into one ``ReviewItem`` so they
+    reach the queue as one reviewed job instead of several independent ones.
+    """
+    return ReviewIntent(
+        _video_source(metadata.video_id, metadata.title, metadata.source_url),
+        (
+            ReviewItem(
+                metadata,
+                video_plan=video_plan,
+                video_formats=video_formats,
+                mp3_profile=mp3_profile,
+                transcode_confirmed=transcode_confirmed,
+                transcript_outputs=transcript_outputs,
+            ),
+        ),
+    )
+
+
 def _video_source(video_id: str, title: str, source_url: str | None) -> SourceRef:
     return SourceRef(
         SourceKind.VIDEO,

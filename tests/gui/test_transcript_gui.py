@@ -16,6 +16,7 @@ from noxflow.application.transcripts import BatchTranscriptPolicy, TranscriptSer
 from noxflow.domain.selection import SelectionModel
 from noxflow.domain.source import SourceItem, SourceRef
 from noxflow.domain.transcript import SubtitleTrack, TrackType, TranscriptFormat
+from noxflow.presentation import output_selector as output_selector_module
 from noxflow.presentation import transcript_panel as transcript_panel_module
 from noxflow.presentation.main_window import MainWindow
 from noxflow.presentation.transcript_panel import TranscriptPanel, TranscriptPanelState
@@ -29,6 +30,7 @@ from noxflow.presentation.transcript_panel import TranscriptPanel, TranscriptPan
 @pytest.fixture(autouse=True)
 def _auto_confirm_review(monkeypatch: Any) -> None:
     monkeypatch.setattr(transcript_panel_module, "confirm_review", lambda *args, **kwargs: True)
+    monkeypatch.setattr(output_selector_module, "confirm_review", lambda *args, **kwargs: True)
 
 
 VIDEO_A = "aaaaaaaaaaa"
@@ -337,17 +339,17 @@ def test_main_window_wires_selected_m3_items_to_transcript_batch(qtbot: QtBot) -
     )
     qtbot.addWidget(window)
     assert window.source_analysis is not None
-    assert window.transcript_panel is not None
+    selector = window.source_analysis.output_selector
+    assert selector is not None
     items = (SourceItem(VIDEO_A, "A"), SourceItem(VIDEO_B, "B"))
     window.source_analysis._table_model.append_items(items)
     selection.set_selected(VIDEO_B, True)
+    selector.subtitle_checkbox.setChecked(True)
 
-    _click(qtbot, window.transcript_panel.enqueue_button)
+    _click(qtbot, selector.enqueue_button)
 
     qtbot.waitUntil(lambda: bool(batch_calls))
-    qtbot.waitUntil(
-        lambda: window.transcript_panel is not None and not window.transcript_panel._is_running()
-    )
+    qtbot.waitUntil(lambda: not selector.is_busy())
     assert batch_calls[0][0] == (SourceItem(VIDEO_B, "B"),)
 
 

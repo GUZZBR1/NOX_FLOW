@@ -62,15 +62,7 @@ def main() -> int:
             media_cancel=foundation.media.cancel,
             media_prepare=foundation.media.prepare,
             queue=queue_probe,
-            enqueue_exact_media=lambda metadata, plan, mp3, confirmed, formats: (
-                foundation.queue.enqueue_media(
-                    metadata,
-                    video_plan=plan,
-                    mp3_profile=mp3,
-                    transcode_confirmed=confirmed,
-                    formats=formats,
-                )
-            ),
+            enqueue_review=foundation.queue.enqueue_review,
             enqueue_media_batch=lambda items, request, mp3, confirmed: (
                 foundation.queue.submit_media_batch(
                     items,
@@ -79,7 +71,6 @@ def main() -> int:
                     transcode_confirmed=confirmed,
                 )
             ),
-            enqueue_transcript=foundation.queue.enqueue_transcript,
             enqueue_transcript_batch=foundation.queue.submit_transcript_batch,
             history=foundation.history,
             settings=foundation.settings,
@@ -101,8 +92,6 @@ def main() -> int:
         result_pages = (
             (window.video_analysis, "video"),
             (window.source_analysis, "lista"),
-            (window.transcript_panel, "legendas"),
-            (window.media_panel, "video-mp3"),
         )
         for widget, name in result_pages:
             if widget is None:

@@ -207,15 +207,15 @@ class MediaPanel(QWidget):
         self.results.setReadOnly(True)
         self.results.setPlaceholderText("Arquivos gerados, avisos e falhas aparecerão aqui.")
 
-        form = QFormLayout()
-        form.addRow("Vídeo", self.video_label)
-        form.addRow("Qualidade", self.profile_combo)
-        form.addRow("Saída de vídeo", self.video_checkbox)
-        form.addRow("Saída de áudio", self.mp3_checkbox)
-        form.addRow("Qualidade MP3", self.bitrate_combo)
-        form.addRow("Capa MP3", self.cover_checkbox)
+        self.form = QFormLayout()
+        self.form.addRow("Vídeo", self.video_label)
+        self.form.addRow("Qualidade", self.profile_combo)
+        self.form.addRow("Saída de vídeo", self.video_checkbox)
+        self.form.addRow("Saída de áudio", self.mp3_checkbox)
+        self.form.addRow("Qualidade MP3", self.bitrate_combo)
+        self.form.addRow("Capa MP3", self.cover_checkbox)
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
+        layout.addLayout(self.form)
         for widget in (
             self.discover_button,
             self.warning_label,
@@ -282,6 +282,29 @@ class MediaPanel(QWidget):
 
     def is_busy(self) -> bool:
         return self._is_running() or self._submission.running
+
+    @property
+    def metadata(self) -> MediaMetadata | None:
+        """The media metadata for the video currently loaded, if any."""
+        return self._video
+
+    @property
+    def real_formats(self) -> tuple[MediaFormat, ...]:
+        """The exact formats discovered for the current video, if discovery ran."""
+        return self._formats
+
+    def current_video_plan(self) -> VideoOutputPlan | None:
+        """The exact video plan currently chosen, if real formats were discovered."""
+        choice = self._selected_choice()
+        return choice.plan if choice is not None else None
+
+    def current_video_request(self) -> VideoProfileRequest:
+        """The video profile currently chosen, real or generic, for batch enqueue."""
+        return self._selected_request()
+
+    def current_mp3_profile(self) -> MP3Profile:
+        """The MP3 profile currently configured, regardless of ``mp3_checkbox``."""
+        return self._mp3_profile()
 
     @Slot()
     def start_discovery(self) -> None:

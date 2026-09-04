@@ -52,15 +52,6 @@ def main() -> int:
             media_prepare=foundation.media.prepare,
             queue=foundation.queue,
             enqueue_review=foundation.queue.enqueue_review,
-            enqueue_exact_media=lambda metadata, plan, mp3, confirmed, formats: (
-                foundation.queue.enqueue_media(
-                    metadata,
-                    video_plan=plan,
-                    mp3_profile=mp3,
-                    transcode_confirmed=confirmed,
-                    formats=formats,
-                )
-            ),
             enqueue_media_batch=lambda items, request, mp3, confirmed: (
                 foundation.queue.submit_media_batch(
                     items,
@@ -69,7 +60,6 @@ def main() -> int:
                     transcode_confirmed=confirmed,
                 )
             ),
-            enqueue_transcript=foundation.queue.enqueue_transcript,
             enqueue_transcript_batch=foundation.queue.submit_transcript_batch,
             history=foundation.history,
             settings=foundation.settings,

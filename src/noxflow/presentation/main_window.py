@@ -35,22 +35,15 @@ from noxflow.presentation.history_page import HistoryPageWidget
 from noxflow.presentation.home_page import HomePage
 from noxflow.presentation.media_panel import (
     DiscoverFormatsOperation,
-    EnqueueExactMediaOperation,
     EnqueueMediaBatchOperation,
-    EnqueueMediaOperation,
-    EnqueueReviewOperation,
-    MediaPanel,
     PlanVideoOperation,
 )
+from noxflow.presentation.output_selector import EnqueueReviewOperation, OutputSelector
 from noxflow.presentation.queue_panel import QueuePanel
 from noxflow.presentation.settings_page import SettingsPage
 from noxflow.presentation.source_analysis import SourceAnalysisPanel
 from noxflow.presentation.theme import icon as themed_icon
-from noxflow.presentation.transcript_panel import (
-    EnqueueTranscriptBatchOperation,
-    EnqueueTranscriptOperation,
-    TranscriptPanel,
-)
+from noxflow.presentation.transcript_panel import EnqueueTranscriptBatchOperation
 from noxflow.presentation.video_analysis import VideoAnalysisPanel
 
 _NAV_ICONS = {
@@ -81,10 +74,7 @@ class MainWindow(QMainWindow):
         media_cancel: Callable[[], None] | None = None,
         media_prepare: Callable[[], None] | None = None,
         queue: QueueUiFacade | None = None,
-        enqueue_media: EnqueueMediaOperation | None = None,
-        enqueue_exact_media: EnqueueExactMediaOperation | None = None,
         enqueue_media_batch: EnqueueMediaBatchOperation | None = None,
-        enqueue_transcript: EnqueueTranscriptOperation | None = None,
         enqueue_transcript_batch: EnqueueTranscriptBatchOperation | None = None,
         enqueue_review: EnqueueReviewOperation | None = None,
         history: HistoryUiFacade | None = None,
@@ -137,49 +127,54 @@ class MainWindow(QMainWindow):
             self.source_analysis = None
             self._source_tab_index = None
 
-        # ----- Existing YouTube transcripts (M4) -----
-        if transcripts is not None:
-            self.transcript_panel: TranscriptPanel | None = TranscriptPanel(
-                discover=lambda video_id, title: transcripts.discover(video_id, title).tracks,
-                cancel=transcripts.cancel,
-                prepare=transcripts.prepare,
-                selected_items=(
-                    self.source_analysis.selected_items
-                    if self.source_analysis is not None
-                    else lambda: ()
-                ),
-                enqueue_transcript=enqueue_transcript,
-                enqueue_transcript_batch=enqueue_transcript_batch,
-                enqueue_review=enqueue_review,
-                parent=self,
-            )
-            self.results_tabs.addTab(self.transcript_panel, "Legendas")
-            self.transcript_panel.shutdown_completed.connect(self._resume_close)
-        else:
-            self.transcript_panel = None
+        # ----- Unified Legenda/Vídeo/Áudio output chooser (M4/M5 merged) -----
+        # Replaces the previous, wholly separate "Legendas" and "Vídeo e MP3"
+        # tabs: one instance is embedded in the single-video panel, another in
+        # the playlist/channel panel, so the same checkbox group and enqueue
+        # action apply to both flows without duplicating the underlying
+        # transcript/media logic each composes.
+        output_available = transcripts is not None or (
+            media_discover_formats is not None and media_plan_video is not None
+        )
+        transcript_discover = (
+            (lambda video_id, title: transcripts.discover(video_id, title).tracks)
+            if transcripts is not None
+            else None
+        )
+        transcript_cancel = transcripts.cancel if transcripts is not None else None
+        transcript_prepare = transcripts.prepare if transcripts is not None else None
 
-        # ----- On-demand video and MP3 generation (M5) -----
-        if media_discover_formats is not None and media_plan_video is not None:
-            self.media_panel: MediaPanel | None = MediaPanel(
-                discover_formats=media_discover_formats,
-                plan_video=media_plan_video,
-                cancel=media_cancel,
-                prepare=media_prepare,
-                selected_items=(
-                    self.source_analysis.selected_items
-                    if self.source_analysis is not None
-                    else lambda: ()
-                ),
-                enqueue_media=enqueue_media,
-                enqueue_exact_media=enqueue_exact_media,
-                enqueue_media_batch=enqueue_media_batch,
+        if output_available:
+            video_output_selector = OutputSelector(
+                transcript_discover=transcript_discover,
+                transcript_cancel=transcript_cancel,
+                transcript_prepare=transcript_prepare,
+                media_discover_formats=media_discover_formats,
+                media_plan_video=media_plan_video,
+                media_cancel=media_cancel,
+                media_prepare=media_prepare,
                 enqueue_review=enqueue_review,
                 parent=self,
             )
-            self.results_tabs.addTab(self.media_panel, "Vídeo e MP3")
-            self.media_panel.shutdown_completed.connect(self._resume_close)
-        else:
-            self.media_panel = None
+            self.video_analysis.attach_output_selector(video_output_selector)
+            video_output_selector.shutdown_completed.connect(self._resume_close)
+
+        if output_available and self.source_analysis is not None:
+            source_output_selector = OutputSelector(
+                transcript_discover=transcript_discover,
+                transcript_cancel=transcript_cancel,
+                transcript_prepare=transcript_prepare,
+                media_discover_formats=media_discover_formats,
+                media_plan_video=media_plan_video,
+                media_cancel=media_cancel,
+                media_prepare=media_prepare,
+                selected_items=self.source_analysis.selected_items,
+                enqueue_transcript_batch=enqueue_transcript_batch,
+                enqueue_media_batch=enqueue_media_batch,
+                parent=self,
+            )
+            self.source_analysis.attach_output_selector(source_output_selector)
+            source_output_selector.shutdown_completed.connect(self._resume_close)
 
         if selection_model is not None:
             selection_model.add_listener(self._refresh_result_actions)
@@ -356,10 +351,8 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _on_video_completed(self, value: object) -> None:
-        if self.transcript_panel is not None:
-            self.transcript_panel.set_video(value)
-        if self.media_panel is not None:
-            self.media_panel.set_video(value)
+        if self.video_analysis.output_selector is not None:
+            self.video_analysis.output_selector.set_video(value)
         self.show_page("Resultados")
 
     def _apply_product_defaults(self, value: object) -> None:
@@ -367,18 +360,14 @@ class MainWindow(QMainWindow):
 
         if not isinstance(value, AppConfig):
             return
-        media = self.media_panel
-        if media is not None:
-            media.apply_defaults(value)
-        transcripts = self.transcript_panel
-        if transcripts is not None:
-            transcripts.apply_defaults(value)
+        if self.video_analysis.output_selector is not None:
+            self.video_analysis.output_selector.apply_defaults(value)
+        if self.source_analysis is not None and self.source_analysis.output_selector is not None:
+            self.source_analysis.output_selector.apply_defaults(value)
 
     def _refresh_result_actions(self) -> None:
-        if self.transcript_panel is not None:
-            self.transcript_panel.refresh_actions()
-        if self.media_panel is not None:
-            self.media_panel.refresh_actions()
+        if self.source_analysis is not None and self.source_analysis.output_selector is not None:
+            self.source_analysis.output_selector.refresh_actions()
 
     @staticmethod
     def _page(title: str, description: str, content: QWidget) -> QWidget:
@@ -451,10 +440,10 @@ class MainWindow(QMainWindow):
             complete = self.settings_page.shutdown() and complete
         complete = self.diagnostics_page.shutdown() and complete
         complete = self.analysis_flow.shutdown() and complete
-        if self.transcript_panel is not None:
-            complete = self.transcript_panel.shutdown() and complete
-        if self.media_panel is not None:
-            complete = self.media_panel.shutdown() and complete
+        if self.video_analysis.output_selector is not None:
+            complete = self.video_analysis.output_selector.shutdown() and complete
+        if self.source_analysis is not None and self.source_analysis.output_selector is not None:
+            complete = self.source_analysis.output_selector.shutdown() and complete
         dialog = self._dialog
         if dialog is not None and dialog.isVisible():
             dialog.close()
