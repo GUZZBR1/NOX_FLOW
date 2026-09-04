@@ -120,11 +120,32 @@ QLineEdit:disabled, QComboBox:disabled {{
     border-color: {DISABLED_BORDER};
     color: {DISABLED_TEXT};
 }}
+QCheckBox {{ spacing: 8px; padding: 2px 0; }}
+QCheckBox::indicator {{
+    width: 16px; height: 16px;
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 5px;
+    background: {SURFACE_RAISED};
+}}
+QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 QCheckBox:disabled {{ color: {DISABLED_TEXT}; }}
 QCheckBox::indicator:disabled {{
     background: {DISABLED_BACKGROUND};
     border: 1px solid {DISABLED_BORDER};
 }}
+QToolButton#collapsibleSectionToggle {{
+    background: {SURFACE_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-weight: 600;
+    color: {TEXT_MUTED};
+}}
+QToolButton#collapsibleSectionToggle:hover {{
+    border-color: {BORDER_STRONG}; color: {TEXT};
+}}
+QToolButton#collapsibleSectionToggle:checked {{ color: {TEXT}; }}
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus,
 QDateEdit:focus, QTableView:focus, QListWidget:focus, QPushButton:focus {{
     border: 1px solid {ACCENT};
