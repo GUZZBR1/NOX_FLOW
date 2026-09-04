@@ -303,6 +303,39 @@ def test_permanent_failure_has_no_automatic_retry(tmp_path: Path) -> None:
         gateway.close()
 
 
+class DetailedFailureExecutor:
+    def __init__(self, technical_detail: str) -> None:
+        self.technical_detail = technical_detail
+
+    def execute(self, task: ArtifactTask, context: ExecutionContext) -> TaskExecutionOutcome:
+        return TaskExecutionOutcome.failed(
+            "quality_unavailable",
+            "O yt-dlp não conseguiu obter a mídia planejada.",
+            technical_detail=self.technical_detail,
+        )
+
+
+def test_execution_failure_technical_detail_survives_to_the_persisted_task(
+    tmp_path: Path,
+) -> None:
+    gateway = SqliteDatabaseGateway(tmp_path / "technical-detail.sqlite3")
+    gateway.migrate()
+    [item] = enqueue(gateway, 1)
+    detail = "ERROR: [youtube] abcdefghijk: Requested format is not available"
+    executor = DetailedFailureExecutor(detail)
+    value = scheduler(gateway, executor, limit=1)
+    try:
+        value.start()
+        wait_until(lambda: gateway.get_task(item.id).task.state is ArtifactTaskState.FAILED)  # type: ignore[union-attr]
+        record = gateway.get_task(item.id)
+        assert record is not None
+        assert record.task.error_message == "O yt-dlp não conseguiu obter a mídia planejada."
+        assert record.technical_detail == detail
+    finally:
+        assert value.shutdown(timeout_seconds=2)
+        gateway.close()
+
+
 class CancellationExecutor:
     def __init__(self) -> None:
         self.started = Event()

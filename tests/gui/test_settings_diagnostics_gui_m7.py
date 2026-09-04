@@ -30,7 +30,7 @@ def _report(status: DiagnosticStatus = DiagnosticStatus.WARNING) -> DiagnosticRe
         python_architecture="64bit",
         operating_system="test",
         tools=(ToolDiagnostic("ffmpeg", False, detail="não encontrado no PATH"),),
-        database=DatabaseDiagnostic(True, "0004_m6_queue", 4),
+        database=DatabaseDiagnostic(True, "0005_queue_technical_detail", 5),
         paths=(PathDiagnostic("Resultados", "~/NoxFlow", 1024, True, True),),
         messages=("ffmpeg: conversão indisponível",),
     )

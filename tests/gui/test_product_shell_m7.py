@@ -30,7 +30,7 @@ def _report() -> DiagnosticReport:
         python_architecture="64bit",
         operating_system="test",
         tools=(),
-        database=DatabaseDiagnostic(True, "0004_m6_queue", 4),
+        database=DatabaseDiagnostic(True, "0005_queue_technical_detail", 5),
         paths=(),
     )
 

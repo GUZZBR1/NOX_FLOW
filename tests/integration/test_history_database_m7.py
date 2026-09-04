@@ -21,7 +21,7 @@ NOW = datetime(2026, 8, 13, 12, tzinfo=UTC)
 
 def test_history_is_real_filtered_and_bounded_at_database(tmp_path: Path) -> None:
     gateway = SqliteDatabaseGateway(tmp_path / "history.sqlite3")
-    assert gateway.migrate() == "0004_m6_queue"
+    assert gateway.migrate() == "0005_queue_technical_detail"
     try:
         for index in range(230):
             owner = Job(JobId(f"job-{index}"), f"source-{index}", f"Título {index}")

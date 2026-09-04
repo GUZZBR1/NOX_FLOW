@@ -52,7 +52,7 @@ def task(
 
 def open_queue(path: Path) -> SqliteDatabaseGateway:
     gateway = SqliteDatabaseGateway(path)
-    assert gateway.migrate() == "0004_m6_queue"
+    assert gateway.migrate() == "0005_queue_technical_detail"
     return gateway
 
 
@@ -92,8 +92,8 @@ def test_m6_schema_head_contains_queue_tables_constraints_and_indexes(tmp_path: 
         assert inspector.get_foreign_keys("artifact_tasks")
         assert inspector.get_foreign_keys("attempts")
         diagnostic = gateway.diagnose()
-        assert diagnostic.revision == "0004_m6_queue"
-        assert diagnostic.schema_version == 4
+        assert diagnostic.revision == "0005_queue_technical_detail"
+        assert diagnostic.schema_version == 5
     finally:
         gateway.close()
 
@@ -385,5 +385,54 @@ def test_upgrade_from_m5_preserves_legacy_job_and_creates_task(tmp_path: Path) -
         assert record is not None and record.job.video_id == "legacy-video"
         tasks = upgraded.list_tasks(job_id=JobId("legacy-job"))
         assert len(tasks) == 1 and tasks[0].task.artifact_kind is ArtifactKind.AUDIO
+    finally:
+        upgraded.close()
+
+
+def test_upgrade_from_m6_adds_technical_detail_and_preserves_existing_tasks(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "upgrade-technical-detail.sqlite3"
+    config = Config()
+    config.set_main_option("script_location", "src/noxflow/adapters/database/migrations")
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{database}")
+    command.upgrade(config, "0004_m6_queue")
+    pre_upgrade = SqliteDatabaseGateway(database)
+    try:
+        owner = job(1)
+        item = task(owner, 1)
+        pre_upgrade.create_job(owner, [item])
+    finally:
+        pre_upgrade.close()
+
+    command.upgrade(config, "head")
+    upgraded = open_queue(database)
+    try:
+        inspector = inspect(upgraded.engine)
+        columns = {column["name"] for column in inspector.get_columns("artifact_tasks")}
+        assert "technical_detail" in columns
+
+        preserved = upgraded.get_task(ArtifactTaskId(f"task-{owner.id.value}-1"))
+        assert preserved is not None and preserved.technical_detail is None
+
+        claim = upgraded.claim_next_task(now=NOW, worker_id="detail-worker")
+        assert claim is not None
+        updated = upgraded.finish_task_attempt(
+            claim.task.task.id,
+            execution_token=claim.attempt.execution_token,
+            target=ArtifactTaskState.FAILED,
+            attempt_state=AttemptState.FAILED,
+            now=NOW,
+            error_code="ytdlp_media_unavailable",
+            error_message="O yt-dlp não conseguiu obter a mídia planejada.",
+            technical_detail="ERROR: [youtube] abcdefghijk: format 137 unavailable",
+            attempt_error_code="ytdlp_media_unavailable",
+            attempt_error_message="O yt-dlp não conseguiu obter a mídia planejada.",
+            attempt_technical_detail="ERROR: [youtube] abcdefghijk: format 137 unavailable",
+        )
+        assert (
+            updated is not None
+            and updated.technical_detail == "ERROR: [youtube] abcdefghijk: format 137 unavailable"
+        )
     finally:
         upgraded.close()

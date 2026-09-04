@@ -22,6 +22,7 @@ from noxflow.application.queue_execution import (
 from noxflow.application.queue_recovery import RecoveryInspection
 from noxflow.application.queue_scheduler import SchedulerSnapshot
 from noxflow.application.queue_service import QueueService
+from noxflow.application.queue_view import QueuePageSnapshot
 from noxflow.application.review_intent import single_media_intent
 from noxflow.application.transcripts import (
     BatchTranscriptPolicy,
@@ -57,7 +58,7 @@ from noxflow.domain.transcript import (
     TranscriptFormat,
 )
 from noxflow.ports.media_storage import MediaArtifactType
-from noxflow.ports.queue import ArtifactTaskRecord
+from noxflow.ports.queue import ArtifactTaskRecord, AttemptState
 
 
 class StubScheduler:
@@ -426,6 +427,56 @@ def test_review_intent_is_mapped_through_productive_queue_boundary(tmp_path: Pat
 
         [task] = gateway.list_tasks(job_id=job_id)
         assert task.task.artifact_kind is ArtifactKind.AUDIO
+    finally:
+        queue.close()
+        gateway.close()
+
+
+def test_failed_task_technical_detail_reaches_the_queue_row_snapshot(tmp_path: Path) -> None:
+    gateway, _scheduler, queue = service(tmp_path)
+    try:
+        job_id = queue.enqueue_media(metadata(), video_plan=plan())
+        now = datetime(2026, 8, 12, tzinfo=UTC)
+        claim = gateway.claim_next_task(now=now, worker_id="worker")
+        assert claim is not None
+        detail = "ERROR: [youtube] abcdefghijk: Requested format is not available"
+        message = "O yt-dlp não conseguiu obter a mídia planejada."
+        assert (
+            gateway.finish_task_attempt(
+                claim.task.task.id,
+                execution_token=claim.attempt.execution_token,
+                target=ArtifactTaskState.FAILED,
+                attempt_state=AttemptState.FAILED,
+                now=now,
+                error_code="quality_unavailable",
+                error_message=message,
+                technical_detail=detail,
+                attempt_error_code="quality_unavailable",
+                attempt_error_message=message,
+                attempt_technical_detail=detail,
+            )
+            is not None
+        )
+
+        completed_event = Event()
+        pages: list[QueuePageSnapshot] = []
+
+        def on_completed(page: QueuePageSnapshot) -> None:
+            pages.append(page)
+            completed_event.set()
+
+        queue.request_page(
+            offset=0,
+            limit=10,
+            generation=1,
+            completed=on_completed,
+            failed=lambda _generation, error_message: pytest.fail(error_message),
+        )
+        assert completed_event.wait(timeout=2)
+        [row] = pages[0].rows
+        assert row.short_error == message
+        assert row.technical_detail == detail
+        assert job_id.value == claim.task.task.job_id.value
     finally:
         queue.close()
         gateway.close()

@@ -120,6 +120,30 @@ def test_reanalysis_after_typed_error_and_clear(qtbot: QtBot) -> None:
     assert panel.result.toPlainText() == ""
 
 
+def test_metadata_section_starts_collapsed_and_still_receives_formatted_text(
+    qtbot: QtBot,
+) -> None:
+    panel = VideoAnalysisPanel(
+        lambda _: VideoMetadata("dQw4w9WgXcQ", "Example", channel="Canal", view_count=42)
+    )
+    qtbot.addWidget(panel)
+    panel.show()
+    assert not panel.metadata_section.is_expanded()
+    assert not panel.result.isVisible()
+
+    panel.url_input.setText(URL)
+    _click(qtbot, panel.analyze_button)
+    qtbot.waitUntil(lambda: panel.state is VideoAnalysisState.COMPLETED)
+
+    assert "Título: Example" in panel.result.toPlainText()
+    assert "Visualizações: 42" in panel.result.toPlainText()
+    assert not panel.metadata_section.is_expanded()
+
+    panel.metadata_section.set_expanded(True)
+    assert panel.result.isVisible()
+    assert "Título: Example" in panel.result.toPlainText()
+
+
 def test_warning_state(qtbot: QtBot) -> None:
     panel = VideoAnalysisPanel(
         lambda _: VideoMetadata("dQw4w9WgXcQ", "Example", warning="Disponibilidade limitada")

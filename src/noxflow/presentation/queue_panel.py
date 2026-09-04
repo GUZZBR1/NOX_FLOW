@@ -11,6 +11,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QStackedWidget,
     QTableView,
@@ -26,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from noxflow.domain.queue import ArtifactKind, ArtifactTaskState, RecoveryAction
+from noxflow.presentation.collapsible_section import CollapsibleSection
 from noxflow.presentation.queue_model import (
     DownloadsFilterProxyModel,
     QueueCountersSnapshot,
@@ -37,6 +40,8 @@ from noxflow.presentation.queue_model import (
     RecoverySnapshot,
     RecoveryTableModel,
 )
+from noxflow.presentation.queue_model import _artifact_label as artifact_label
+from noxflow.presentation.queue_model import _state_label as state_label
 from noxflow.presentation.theme import icon as themed_icon
 
 
@@ -262,6 +267,31 @@ class QueuePanel(QWidget):
         self.results_stack.addWidget(self.empty_state)
         layout.addWidget(self.results_stack, 1)
 
+        log_body = QWidget()
+        log_layout = QVBoxLayout(log_body)
+        log_layout.setContentsMargins(0, 0, 0, 0)
+        self.log_text = QPlainTextEdit()
+        self.log_text.setObjectName("queueErrorLog")
+        self.log_text.setReadOnly(True)
+        self.log_text.setAccessibleName("Log do item selecionado")
+        self.log_text.setPlaceholderText(
+            "Selecione, na tabela acima, um item com erro para ver o log completo."
+        )
+        self.log_text.setMinimumHeight(140)
+        log_download_row = QHBoxLayout()
+        self.log_download_button = QPushButton("Baixar log completo")
+        self.log_download_button.setObjectName("downloadErrorLog")
+        self.log_download_button.setIcon(themed_icon("ri.download-2-line"))
+        self.log_download_button.setEnabled(False)
+        log_download_row.addWidget(self.log_download_button)
+        log_download_row.addStretch(1)
+        log_layout.addWidget(self.log_text)
+        log_layout.addLayout(log_download_row)
+        self.log_section = CollapsibleSection("Log do item selecionado", log_body)
+        self.log_section.setObjectName("queueLogSection")
+        self._log_text_full = ""
+        layout.addWidget(self.log_section)
+
         self.recovery_group = QGroupBox("Recuperação após interrupção")
         recovery_layout = QVBoxLayout(self.recovery_group)
         recovery_layout.addWidget(
@@ -323,6 +353,7 @@ class QueuePanel(QWidget):
         self.recovery_cancel_button.clicked.connect(
             lambda: self._resolve_recovery(RecoveryAction.CANCEL)
         )
+        self.log_download_button.clicked.connect(self._download_log)
         self._update_controls()
 
     @Slot()
@@ -585,6 +616,7 @@ class QueuePanel(QWidget):
             ArtifactTaskState.RUNNING,
             ArtifactTaskState.RETRY_WAIT,
             ArtifactTaskState.PAUSED,
+            ArtifactTaskState.INTERRUPTED,
         }
         self.pause_button.setEnabled(enabled and not self._paused and active_count > 0)
         self.resume_button.setEnabled(enabled and self._paused and active_count > 0)
@@ -600,3 +632,48 @@ class QueuePanel(QWidget):
         )
         self.recovery_restart_button.setEnabled(enabled and recovery is not None)
         self.recovery_cancel_button.setEnabled(enabled and recovery is not None)
+        self._update_log_section(selected)
+
+    def _update_log_section(self, selected: QueueRowSnapshot | None) -> None:
+        if selected is None or not selected.short_error:
+            self._log_text_full = ""
+            self.log_text.clear()
+            self.log_download_button.setEnabled(False)
+            return
+        lines = [
+            f"Item: {selected.item}",
+            f"Artefato: {artifact_label(selected.artifact)}",
+            f"Estado: {state_label(selected.state)}",
+            f"Tentativa: {selected.attempt}/{selected.max_attempts}",
+            "",
+            selected.short_error,
+        ]
+        if selected.technical_detail:
+            lines += ["", f"Detalhe técnico: {selected.technical_detail}"]
+        text = "\n".join(lines)
+        if text != self._log_text_full:
+            self._log_text_full = text
+            self.log_text.setPlainText(text)
+            self.log_section.set_expanded(True)
+        self.log_download_button.setEnabled(True)
+
+    @Slot()
+    def _download_log(self) -> None:
+        if not self._log_text_full:
+            return
+        path, _selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Salvar log completo",
+            "noxflow-log.txt",
+            "Arquivo de texto (*.txt)",
+        )
+        if not path:
+            return
+        try:
+            # utf-8-sig writes a BOM so Notepad and other Windows text editors
+            # reliably detect UTF-8 instead of guessing the system codepage
+            # and mangling accented characters (the mojibake this fixes).
+            with open(path, "w", encoding="utf-8-sig") as handle:
+                handle.write(self._log_text_full)
+        except OSError as exc:
+            self.status_label.setText(f"Não foi possível salvar o log: {exc}")

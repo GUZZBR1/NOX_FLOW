@@ -172,8 +172,8 @@ def test_real_foundation_diagnostic_returns_through_worker(qtbot: QtBot, tmp_pat
         qtbot.waitUntil(lambda: dialog.copy_button.isEnabled(), timeout=15_000)
         qtbot.waitUntil(lambda: dialog._thread is None, timeout=2_000)
         summary = dialog.output.toPlainText()
-        assert "yt-dlp: 2026.07.04" in summary
-        assert "revisão=0004_m6_queue" in summary
+        assert "yt-dlp: 2026.08.19" in summary
+        assert "revisão=0005_queue_technical_detail" in summary
     finally:
         dialog.close()
         foundation.close()

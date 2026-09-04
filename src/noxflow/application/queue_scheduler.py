@@ -425,9 +425,13 @@ class QueueScheduler:
             error_code=failure.error_code if failure else None,
             error_message=failure.message if failure else None,
             external_code=failure.external_code if failure else None,
+            technical_detail=failure.technical_detail if failure else None,
             attempt_error_code=original_failure.error_code if original_failure else None,
             attempt_error_message=original_failure.message if original_failure else None,
             attempt_external_code=original_failure.external_code if original_failure else None,
+            attempt_technical_detail=(
+                original_failure.technical_detail if original_failure else None
+            ),
             relative_path=outcome.relative_path,
         )
         # A missing result means a concurrent cancellation/recovery already won

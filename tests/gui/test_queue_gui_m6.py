@@ -274,6 +274,40 @@ def test_panel_exposes_queue_actions_counters_and_selection(qtbot: QtBot) -> Non
     panel.stop_refresh()
 
 
+def test_interrupted_row_enables_cancel_buttons(qtbot: QtBot) -> None:
+    class InterruptedFacade(FakeFacade):
+        def request_page(
+            self,
+            *,
+            offset: int,
+            limit: int,
+            generation: int,
+            completed: PageCompleted,
+            failed: OperationFailed,
+        ) -> None:
+            del failed, offset, limit
+            completed(
+                QueuePageSnapshot(
+                    generation,
+                    0,
+                    1,
+                    (row(0, state=ArtifactTaskState.INTERRUPTED),),
+                    QueueCountersSnapshot(pending=1),
+                    self.paused,
+                )
+            )
+
+    facade = InterruptedFacade(total=1)
+    panel = QueuePanel(facade, refresh_interval_ms=60_000)
+    qtbot.addWidget(panel)
+    qtbot.waitUntil(lambda: panel.model.rowCount() == 1)
+    panel.table.selectRow(0)
+
+    assert panel.cancel_job_button.isEnabled()
+    assert panel.cancel_task_button.isEnabled()
+    panel.stop_refresh()
+
+
 def test_cancel_all_requires_explicit_confirmation(qtbot: QtBot, monkeypatch: Any) -> None:
     facade = FakeFacade()
     panel = QueuePanel(facade, refresh_interval_ms=60_000)

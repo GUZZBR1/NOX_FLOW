@@ -46,13 +46,13 @@ def test_initial_migration_and_second_start_are_idempotent(
     monkeypatch.chdir(unrelated)
     gateway = SqliteDatabaseGateway(path)
     try:
-        assert gateway.migrate() == "0004_m6_queue"
-        assert gateway.migrate() == "0004_m6_queue"
+        assert gateway.migrate() == "0005_queue_technical_detail"
+        assert gateway.migrate() == "0005_queue_technical_detail"
         assert set(inspect(gateway.engine).get_table_names()) == EXPECTED_TABLES
         diagnostic = gateway.diagnose()
         assert diagnostic.available
-        assert diagnostic.revision == "0004_m6_queue"
-        assert diagnostic.schema_version == 4
+        assert diagnostic.revision == "0005_queue_technical_detail"
+        assert diagnostic.schema_version == 5
     finally:
         gateway.close()
 
@@ -134,7 +134,7 @@ def test_two_initializers_converge_on_same_revision(tmp_path: Path) -> None:
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         revisions = list(executor.map(lambda _: migrate(), range(2)))
-    assert revisions == ["0004_m6_queue", "0004_m6_queue"]
+    assert revisions == ["0005_queue_technical_detail", "0005_queue_technical_detail"]
 
 
 def test_multiple_processes_can_initialize_same_database(tmp_path: Path) -> None:
@@ -165,7 +165,7 @@ def test_multiple_processes_can_initialize_same_database(tmp_path: Path) -> None
         (process.returncode, stdout.strip(), stderr)
         for process, (stdout, stderr) in zip(processes, results, strict=True)
     ]
-    assert observed == [(0, "0004_m6_queue", "")] * 4
+    assert observed == [(0, "0005_queue_technical_detail", "")] * 4
 
 
 def test_datetime_policy_round_trips_as_aware_utc(tmp_path: Path) -> None:

@@ -193,6 +193,8 @@ class QueueTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.UserRole:
             return row
         if role == Qt.ItemDataRole.ToolTipRole:
+            if row.short_error and row.technical_detail:
+                return f"{row.short_error}\n\nDetalhe técnico: {row.technical_detail}"
             return row.short_error or None
         if role == Qt.ItemDataRole.ForegroundRole:
             return _state_colour(row.state)

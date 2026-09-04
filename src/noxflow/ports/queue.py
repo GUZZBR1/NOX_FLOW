@@ -55,6 +55,7 @@ class ArtifactTaskRecord:
     staging_path: str | None
     external_code: str | None
     recovery_decision: str | None
+    technical_detail: str | None
     created_at: datetime
     updated_at: datetime
     started_at: datetime | None = None
@@ -191,9 +192,11 @@ class QueueRepository(Protocol):
         error_code: str | None = None,
         error_message: str | None = None,
         external_code: str | None = None,
+        technical_detail: str | None = None,
         attempt_error_code: str | None = None,
         attempt_error_message: str | None = None,
         attempt_external_code: str | None = None,
+        attempt_technical_detail: str | None = None,
         relative_path: str | None = None,
     ) -> ArtifactTaskRecord | None: ...
 

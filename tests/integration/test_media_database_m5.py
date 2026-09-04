@@ -35,7 +35,7 @@ def audio_key(bitrate: int) -> MediaArtifactKey:
 def test_m5_migration_persists_distinct_video_qualities_and_mp3_bitrates(tmp_path: Path) -> None:
     gateway = SqliteDatabaseGateway(tmp_path / "media.sqlite3")
     try:
-        assert gateway.migrate() == "0004_m6_queue"
+        assert gateway.migrate() == "0005_queue_technical_detail"
         gateway.upsert_video(external_id="abcdefghijk")
         keys = (video_key(720), video_key(1080), audio_key(192), audio_key(320))
 

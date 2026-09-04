@@ -611,6 +611,7 @@ class QueueService:
             record.task.max_attempts,
             record.progress,
             record.task.error_message,
+            record.technical_detail,
             summary.completed_artifacts,
             summary.total_artifacts,
         )

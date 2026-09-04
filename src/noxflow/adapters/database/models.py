@@ -300,6 +300,7 @@ class ArtifactTaskRow(TimestampMixin, Base):
     progress_eta_seconds: Mapped[float | None] = mapped_column(Float)
     error_code: Mapped[str | None] = mapped_column(String(64))
     error_message: Mapped[str | None] = mapped_column(Text)
+    technical_detail: Mapped[str | None] = mapped_column(Text)
     external_code: Mapped[str | None] = mapped_column(String(64))
     recovery_decision: Mapped[str | None] = mapped_column(String(16))
     relative_path: Mapped[str | None] = mapped_column(Text)

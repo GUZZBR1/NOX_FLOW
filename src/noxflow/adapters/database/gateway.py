@@ -86,8 +86,8 @@ from noxflow.ports.transcript_registry import (
 )
 
 _MIGRATION_LOCK = Lock()
-EXPECTED_REVISION = "0004_m6_queue"
-EXPECTED_SCHEMA_VERSION = 4
+EXPECTED_REVISION = "0005_queue_technical_detail"
+EXPECTED_SCHEMA_VERSION = 5
 EXPECTED_COLUMNS = {
     "sources": {"id", "kind", "external_id", "canonical_url", "title", "created_at", "updated_at"},
     "videos": {
@@ -162,6 +162,7 @@ EXPECTED_COLUMNS = {
         "progress_eta_seconds",
         "error_code",
         "error_message",
+        "technical_detail",
         "external_code",
         "recovery_decision",
         "relative_path",
@@ -927,6 +928,7 @@ def _task_record(row: RowMapping) -> ArtifactTaskRecord:
         staging_path=cast(str | None, row["staging_path"]),
         external_code=cast(str | None, row["external_code"]),
         recovery_decision=cast(str | None, row["recovery_decision"]),
+        technical_detail=cast(str | None, row["technical_detail"]),
         created_at=cast(datetime, row["created_at"]),
         updated_at=cast(datetime, row["updated_at"]),
         started_at=cast(datetime | None, row["started_at"]),
@@ -1168,6 +1170,8 @@ class QueueDatabaseTransaction:
         attempt_error_message: str | None,
         attempt_external_code: str | None,
         relative_path: str | None,
+        technical_detail: str | None = None,
+        attempt_technical_detail: str | None = None,
     ) -> ArtifactTaskRecord | None:
         current = self.get_task(task_id)
         if current.execution_token != execution_token or target not in valid_task_transitions(
@@ -1188,6 +1192,11 @@ class QueueDatabaseTransaction:
                 error_code=error_code,
                 error_message=error_message,
                 external_code=external_code,
+                technical_detail=(
+                    attempt_technical_detail
+                    if attempt_technical_detail is not None
+                    else technical_detail
+                ),
                 relative_path=relative_path,
                 completed_at=now if target in _TERMINAL_TASK_STATES else None,
                 updated_at=now,
@@ -1814,9 +1823,11 @@ class SqliteDatabaseGateway:
         error_code: str | None = None,
         error_message: str | None = None,
         external_code: str | None = None,
+        technical_detail: str | None = None,
         attempt_error_code: str | None = None,
         attempt_error_message: str | None = None,
         attempt_external_code: str | None = None,
+        attempt_technical_detail: str | None = None,
         relative_path: str | None = None,
     ) -> ArtifactTaskRecord | None:
         _require_aware(now)
@@ -1831,9 +1842,11 @@ class SqliteDatabaseGateway:
                 error_code=error_code,
                 error_message=error_message,
                 external_code=external_code,
+                technical_detail=technical_detail,
                 attempt_error_code=attempt_error_code,
                 attempt_error_message=attempt_error_message,
                 attempt_external_code=attempt_external_code,
+                attempt_technical_detail=attempt_technical_detail,
                 relative_path=relative_path,
             )
 

@@ -72,7 +72,7 @@ def test_m3_database_upgrades_without_data_loss(tmp_path: Path) -> None:
 
     gateway = SqliteDatabaseGateway(path)
     try:
-        assert gateway.migrate() == "0004_m6_queue"
+        assert gateway.migrate() == "0005_queue_technical_detail"
         assert gateway.diagnose().available
         with gateway.engine.connect() as connection:
             video = connection.execute(

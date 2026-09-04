@@ -42,6 +42,7 @@ class QueueRowSnapshot:
     max_attempts: int = 3
     progress: TaskProgress | None = None
     short_error: str | None = None
+    technical_detail: str | None = None
     completed_artifacts: int = 0
     total_artifacts: int = 0
 

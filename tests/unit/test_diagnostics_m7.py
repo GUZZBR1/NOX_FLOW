@@ -32,7 +32,7 @@ def test_unwritable_destination_is_actionable(
         lambda path, mode: False if Path(path) == paths.results else real_access(path, mode),
     )
     report = SystemDiagnosticCollector(AvailableTools()).collect(
-        paths, DatabaseDiagnostic(True, "0004_m6_queue", 4)
+        paths, DatabaseDiagnostic(True, "0005_queue_technical_detail", 5)
     )
     destination = next(path for path in report.paths if path.name == "Resultados")
     assert report.status is DiagnosticStatus.WARNING
@@ -46,7 +46,7 @@ def test_low_space_is_reported_without_real_disk_dependency(
     paths = FixedPathProvider(tmp_path).resolve()
     monkeypatch.setattr("noxflow.adapters.diagnostics.system._free_bytes", lambda path: 100)
     report = SystemDiagnosticCollector(AvailableTools()).collect(
-        paths, DatabaseDiagnostic(True, "0004_m6_queue", 4)
+        paths, DatabaseDiagnostic(True, "0005_queue_technical_detail", 5)
     )
     assert report.status is DiagnosticStatus.WARNING
     assert "menos de 1 GiB" in report.sanitized_summary()

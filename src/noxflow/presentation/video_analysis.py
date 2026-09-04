@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -27,6 +28,8 @@ from noxflow.domain.video import (
     VideoUrl,
     VideoUrlError,
 )
+from noxflow.presentation.collapsible_section import CollapsibleSection
+from noxflow.presentation.output_selector import OutputSelector
 from noxflow.presentation.theme import icon as themed_icon
 
 _LOG = logging.getLogger(__name__)
@@ -92,6 +95,7 @@ class VideoAnalysisPanel(QWidget):
         self._worker: _VideoAnalysisWorker | None = None
         self._generation = 0
         self._close_after_shutdown = False
+        self.output_selector: OutputSelector | None = None
 
         self.url_input = QLineEdit()
         self.url_input.setObjectName("videoUrl")
@@ -113,7 +117,9 @@ class VideoAnalysisPanel(QWidget):
         self.clear_button.setIcon(themed_icon("ri.refresh-line"))
         self.status_label = QLabel("Informe a URL de um vídeo individual.")
         self.status_label.setObjectName("analysisStatus")
+        self.status_label.setProperty("role", "muted")
         self.status_label.setWordWrap(True)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.progress = QProgressBar()
         self.progress.setObjectName("analysisProgress")
         self.progress.setRange(0, 0)
@@ -122,20 +128,27 @@ class VideoAnalysisPanel(QWidget):
         self.result.setReadOnly(True)
         self.result.setAccessibleName("Metadados do vídeo analisado")
         self.result.setPlaceholderText("Os metadados aparecerão aqui.")
+        self.metadata_section = CollapsibleSection("Metadados do vídeo", self.result)
+        self.metadata_section.setObjectName("analysisMetadataSection")
 
         form = QFormLayout()
         form.addRow("URL do vídeo", self.url_input)
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
+        self._body_layout = QVBoxLayout(self)
+        self._body_layout.setSpacing(12)
+        self._body_layout.addLayout(form)
         for widget in (
             self.analyze_button,
             self.cancel_button,
             self.clear_button,
             self.status_label,
             self.progress,
-            self.result,
+            self.metadata_section,
         ):
-            layout.addWidget(widget)
+            self._body_layout.addWidget(widget)
+        # Nothing below this point should stretch to absorb the tab page's
+        # leftover height (see CollapsibleSection/OutputSelector's own fixed
+        # vertical size policy) — this stretch is what should collect it.
+        self._body_layout.addStretch(1)
 
         self.analyze_button.clicked.connect(self.start_analysis)
         self.cancel_button.clicked.connect(self.cancel_analysis)
@@ -190,6 +203,13 @@ class VideoAnalysisPanel(QWidget):
         self._apply_state(VideoAnalysisState.ANALYZING)
         thread.start()
         self._apply_controls()
+
+    def attach_output_selector(self, selector: OutputSelector) -> None:
+        """Embed the unified Legenda/Vídeo/Áudio chooser below the analyzed metadata."""
+        self.output_selector = selector
+        # Insert before the trailing stretch item so it stays the last real
+        # widget, with the stretch continuing to absorb any leftover height.
+        self._body_layout.insertWidget(self._body_layout.count() - 1, selector)
 
     def analyze_url(self, url: str) -> bool:
         if self.is_busy():
