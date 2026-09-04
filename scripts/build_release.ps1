@@ -199,7 +199,7 @@ $probeSecond = & $probeExe $probeData
 Assert-ExitCode "reinicio do probe de runtime"
 foreach ($probeOutput in @($probeFirst, $probeSecond)) {
     $probeResult = $probeOutput | ConvertFrom-Json
-    if (-not $probeResult.available -or $probeResult.revision -ne "0004_m6_queue") {
+    if (-not $probeResult.available -or $probeResult.revision -ne "0005_queue_technical_detail") {
         Stop-Build "schema inesperado no probe de runtime."
     }
 }

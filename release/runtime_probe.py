@@ -27,7 +27,11 @@ def main() -> int:
                 ensure_ascii=False,
             )
         )
-        return 0 if diagnostic.available and diagnostic.revision == "0004_m6_queue" else 1
+        return (
+            0
+            if diagnostic.available and diagnostic.revision == "0005_queue_technical_detail"
+            else 1
+        )
     finally:
         foundation.close()
 

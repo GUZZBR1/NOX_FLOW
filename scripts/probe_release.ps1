@@ -38,7 +38,7 @@ foreach ($relativePath in $requiredRootFiles) {
     }
 }
 
-$migrationNames = @("env.py", "script.py.mako", "versions\0001_initial_foundation.py", "versions\0004_m6_queue.py")
+$migrationNames = @("env.py", "script.py.mako", "versions\0001_initial_foundation.py", "versions\0004_m6_queue.py", "versions\0005_queue_technical_detail.py")
 foreach ($name in $migrationNames) {
     $path = Join-Path $migrationRoot $name
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
@@ -54,7 +54,7 @@ $moduleVersionOutput = & $helperExe -m yt_dlp --version 2>&1
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($moduleVersionOutput | Out-String))) {
     throw "Frozen yt-dlp helper rejected '-m yt_dlp' (exit code $LASTEXITCODE)"
 }
-if (($versionOutput | Select-Object -First 1) -ne "2026.07.04") {
+if (($versionOutput | Select-Object -First 1) -ne "2026.08.19") {
     throw "Unexpected frozen yt-dlp version: $($versionOutput | Select-Object -First 1)"
 }
 
