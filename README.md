@@ -11,7 +11,7 @@ faz login, não usa cookies, não cria texto com IA e não usa API paga.
 - CPython 3.12 x64;
 - PySide6 6.11.1;
 - SQLAlchemy 2.0.51 e Alembic 1.18.5;
-- yt-dlp 2026.7.4;
+- yt-dlp 2026.8.19;
 - FFmpeg e ffprobe externos para processamento e validação M5.
 
 ```bash
