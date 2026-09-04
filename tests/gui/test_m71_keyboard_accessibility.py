@@ -355,7 +355,8 @@ def test_results_tabs_are_selected_and_changed_with_keyboard_only(qtbot: QtBot) 
     _show(qtbot, window)
 
     QTest.keySequence(window, QKeySequence("Ctrl+2"))
-    assert window.pages.currentIndex() == window._page_indexes["Resultados"]
+    assert window.pages.currentIndex() == window._page_indexes["Produção"]
+    assert window.production_page.current_section() == "processo"
     # No playlist/channel panel was wired here, so only "Vídeo individual"
     # exists; the unified output chooser lives inside it rather than in a
     # separate "Vídeo e MP3" tab, so keyboard reachability is checked there.
@@ -442,9 +443,9 @@ def test_download_search_selection_and_supported_action_work_by_keyboard(qtbot: 
     assert panel.search_edit.hasFocus()
     QTest.keyClicks(panel.search_edit, "acessivel")
     qtbot.waitUntil(lambda: panel.filter_model.rowCount() == 1)
-    panel.table.setFocus()
-    QTest.keyClick(panel.table, Qt.Key.Key_Home)
-    QTest.keyClick(panel.table, Qt.Key.Key_Space)
+    panel.queue_list.setFocus()
+    QTest.keyClick(panel.queue_list, Qt.Key.Key_Home)
+    QTest.keyClick(panel.queue_list, Qt.Key.Key_Space)
     panel.cancel_task_button.setFocus()
     QTest.keyClick(panel.cancel_task_button, Qt.Key.Key_Space)
 

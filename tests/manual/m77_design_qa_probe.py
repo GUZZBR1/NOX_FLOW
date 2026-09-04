@@ -336,7 +336,8 @@ def main() -> int:
         )
         window.video_analysis._complete(metadata, window.video_analysis._generation)
         window._on_video_completed(metadata)
-        window.show_page("Resultados")
+        window.show_page("Produção")
+        window.production_page.show_section("processo")
         window.results_tabs.setCurrentWidget(window.video_analysis)
         assert "Guia completo" in window.video_analysis.result.toPlainText()
         capture("04-resultados-video-preenchido")
@@ -403,7 +404,8 @@ def main() -> int:
         capture("09-legendas-habilitadas")
 
         assert window.queue_panel is not None
-        window.show_page("Downloads")
+        window.show_page("Produção")
+        window.production_page.show_section("download")
         queue.rows = ()
         queue.recovery_rows = ()
         window.queue_panel.refresh()
@@ -429,20 +431,20 @@ def main() -> int:
             ),
         )
         window.queue_panel.refresh()
-        window.queue_panel.table.selectRow(1)
+        window.queue_panel.select_task_row(1)
         assert window.queue_panel.model.rowCount() == 4
         capture("11-fila-ativa")
         queue.rows = (_queue_row("concluida", ArtifactTaskState.COMPLETED),)
         queue.recovery_rows = ()
         window.queue_panel.refresh()
-        window.queue_panel.table.selectRow(0)
+        window.queue_panel.select_task_row(0)
         capture("12-fila-concluida")
         queue.rows = (
             _queue_row("falhou", ArtifactTaskState.FAILED, ArtifactKind.AUDIO),
             _queue_row("cancelada", ArtifactTaskState.CANCELLED, ArtifactKind.TRANSCRIPT),
         )
         window.queue_panel.refresh()
-        window.queue_panel.table.selectRow(0)
+        window.queue_panel.select_task_row(0)
         assert window.queue_panel.retry_button.isEnabled()
         capture("13-fila-falha-cancelamento")
 
@@ -484,7 +486,8 @@ def main() -> int:
             (PathDiagnostic("Downloads", "C:/NoxFlow/Downloads", 80 * 1024**3),),
             ("Vídeo e MP3 ficam indisponíveis até instalar o FFmpeg.",),
         )
-        window.show_page("Diagnóstico")
+        window.show_page("Configurações")
+        window.settings_tabs.setCurrentWidget(window._diagnostic_content)
         window.diagnostics_page._show_report(ok_report)
         assert window.diagnostics_page.status_label.text() == "Estado geral: Tudo certo"
         capture("16-diagnostico-ok")

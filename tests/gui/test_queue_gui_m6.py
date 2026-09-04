@@ -258,7 +258,7 @@ def test_panel_exposes_queue_actions_counters_and_selection(qtbot: QtBot) -> Non
     qtbot.addWidget(panel)
     panel.show()
     qtbot.waitUntil(lambda: panel.model.rowCount() == 2)
-    panel.table.selectRow(0)
+    panel.select_task_row(0)
 
     assert panel.pending_label.text() == "Pendentes: 2"
     assert panel.cancel_job_button.isEnabled()
@@ -301,7 +301,7 @@ def test_interrupted_row_enables_cancel_buttons(qtbot: QtBot) -> None:
     panel = QueuePanel(facade, refresh_interval_ms=60_000)
     qtbot.addWidget(panel)
     qtbot.waitUntil(lambda: panel.model.rowCount() == 1)
-    panel.table.selectRow(0)
+    panel.select_task_row(0)
 
     assert panel.cancel_job_button.isEnabled()
     assert panel.cancel_task_button.isEnabled()

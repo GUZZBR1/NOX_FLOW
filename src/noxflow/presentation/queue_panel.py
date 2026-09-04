@@ -6,8 +6,19 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import cast
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import (
+    QItemSelectionModel,
+    QModelIndex,
+    QObject,
+    QPersistentModelIndex,
+    QRect,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -18,10 +29,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListView,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -40,9 +55,130 @@ from noxflow.presentation.queue_model import (
     RecoverySnapshot,
     RecoveryTableModel,
 )
+from noxflow.presentation.queue_model import _action_label as action_label
 from noxflow.presentation.queue_model import _artifact_label as artifact_label
+from noxflow.presentation.queue_model import _progress_size as progress_size
+from noxflow.presentation.queue_model import _progress_speed as progress_speed
+from noxflow.presentation.queue_model import _state_colour as state_colour
 from noxflow.presentation.queue_model import _state_label as state_label
+from noxflow.presentation.theme import (
+    ACCENT,
+    BORDER_STRONG,
+    ERROR,
+    SURFACE,
+    SURFACE_RAISED,
+    TEXT,
+    TEXT_MUTED,
+)
 from noxflow.presentation.theme import icon as themed_icon
+
+
+class _DownloadCardDelegate(QStyledItemDelegate):
+    """Paint each queued item as a compact progress card (no per-row widgets)."""
+
+    CARD_HEIGHT = 92
+    _MARGIN = 6
+    _PADDING = 14
+
+    def sizeHint(
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        width = option.rect.width() if option.rect.width() > 0 else 240
+        return QSize(width, self.CARD_HEIGHT)
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        row = index.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(row, QueueRowSnapshot):
+            super().paint(painter, option, index)
+            return
+        painter.save()
+        try:
+            self._paint_card(painter, option, row)
+        finally:
+            painter.restore()
+
+    def _paint_card(
+        self, painter: QPainter, option: QStyleOptionViewItem, row: QueueRowSnapshot
+    ) -> None:
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        rect = option.rect.adjusted(
+            self._MARGIN, self._MARGIN // 2, -self._MARGIN, -self._MARGIN // 2
+        )
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QColor(ACCENT if selected else BORDER_STRONG))
+        painter.setBrush(QColor(SURFACE_RAISED))
+        painter.drawRoundedRect(rect, 10, 10)
+
+        left = rect.left() + self._PADDING
+        width = rect.width() - 2 * self._PADDING
+        title_rect = QRect(left, rect.top() + 10, width, 18)
+        font = painter.font()
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(TEXT))
+        painter.drawText(
+            title_rect,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            painter.fontMetrics().elidedText(row.item, Qt.TextElideMode.ElideRight, width),
+        )
+
+        font.setBold(False)
+        painter.setFont(font)
+        status_rect = QRect(left, rect.top() + 30, width, 16)
+        percent = _percent_text(row)
+        painter.setPen(QColor(TEXT_MUTED))
+        painter.drawText(
+            status_rect,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            action_label(row),
+        )
+        if percent:
+            painter.drawText(
+                status_rect,
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                percent,
+            )
+
+        bar_rect = QRect(left, rect.top() + 52, width, 8)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(SURFACE))
+        painter.drawRoundedRect(bar_rect, 4, 4)
+        fraction = row.progress.fraction if row.progress is not None else None
+        if fraction is not None:
+            filled = QRect(bar_rect)
+            filled.setWidth(
+                max(
+                    0, min(bar_rect.width(), round(bar_rect.width() * max(0.0, min(fraction, 1.0))))
+                )
+            )
+            painter.setBrush(state_colour(row.state))
+            painter.drawRoundedRect(filled, 4, 4)
+
+        detail_rect = QRect(left, rect.top() + 68, width, 16)
+        if row.short_error:
+            painter.setPen(QColor(ERROR))
+            detail = row.short_error
+        else:
+            painter.setPen(QColor(TEXT_MUTED))
+            size_text = progress_size(row.progress)
+            speed_text = progress_speed(row.progress)
+            detail = " · ".join(part for part in (size_text, speed_text) if part and part != "—")
+        painter.drawText(
+            detail_rect,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            painter.fontMetrics().elidedText(detail, Qt.TextElideMode.ElideRight, width),
+        )
+
+
+def _percent_text(row: QueueRowSnapshot) -> str:
+    if row.progress is None or row.progress.fraction is None:
+        return ""
+    return f"{row.progress.fraction * 100:.0f}%"
 
 
 class _CallbackBridge(QObject):
@@ -96,7 +232,7 @@ class QueuePanel(QWidget):
         self._bridge.recovery_failed.connect(self._recovery_failed)
         self._bridge.action_finished.connect(self._action_finished)
         self._bridge.operation_failed.connect(self._operation_failed)
-        self.table.selectionModel().selectionChanged.connect(self._selection_changed)
+        self.queue_list.selectionModel().selectionChanged.connect(self._selection_changed)
         self.recovery_table.selectionModel().selectionChanged.connect(
             self._recovery_selection_changed
         )
@@ -230,20 +366,18 @@ class QueuePanel(QWidget):
         controls.setColumnStretch(3, 1)
         layout.addLayout(controls)
 
-        self.table = QTableView()
-        self.table.setObjectName("queueTable")
-        self.table.setAccessibleName("Lista de downloads")
-        self.table.setAccessibleDescription(
-            "Tabela paginada com estado, ação atual, progresso, tamanho, velocidade e erros."
+        self.queue_list = QListView()
+        self.queue_list.setObjectName("queueList")
+        self.queue_list.setAccessibleName("Lista de downloads")
+        self.queue_list.setAccessibleDescription(
+            "Cartões com estado, ação atual, progresso, tamanho, velocidade e erros."
         )
-        self.table.setModel(self.filter_model)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setAlternatingRowColors(True)
-        self.table.setSortingEnabled(False)
-        self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(34)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        self.queue_list.setModel(self.filter_model)
+        self.queue_list.setItemDelegate(_DownloadCardDelegate(self.queue_list))
+        self.queue_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.queue_list.setResizeMode(QListView.ResizeMode.Adjust)
+        self.queue_list.setSpacing(2)
+        self.queue_list.setUniformItemSizes(True)
 
         self.empty_state = QFrame()
         self.empty_state.setObjectName("downloadsEmptyState")
@@ -253,7 +387,7 @@ class QueuePanel(QWidget):
         self.empty_title.setObjectName("downloadsEmptyTitle")
         self.empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_detail = QLabel(
-            "Os itens adicionados em Resultados aparecerão aqui para acompanhamento."
+            "Os itens adicionados em Produção aparecerão aqui para acompanhamento."
         )
         self.empty_detail.setWordWrap(True)
         self.empty_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -263,7 +397,7 @@ class QueuePanel(QWidget):
 
         self.results_stack = QStackedWidget()
         self.results_stack.setObjectName("downloadsResults")
-        self.results_stack.addWidget(self.table)
+        self.results_stack.addWidget(self.queue_list)
         self.results_stack.addWidget(self.empty_state)
         layout.addWidget(self.results_stack, 1)
 
@@ -275,7 +409,7 @@ class QueuePanel(QWidget):
         self.log_text.setReadOnly(True)
         self.log_text.setAccessibleName("Log do item selecionado")
         self.log_text.setPlaceholderText(
-            "Selecione, na tabela acima, um item com erro para ver o log completo."
+            "Selecione, na lista acima, um item com erro para ver o log completo."
         )
         self.log_text.setMinimumHeight(140)
         log_download_row = QHBoxLayout()
@@ -436,8 +570,19 @@ class QueuePanel(QWidget):
         self._recovery_in_flight = False
         self._show_error(message)
 
+    def select_task_row(self, row: int) -> None:
+        """Select a card by its row in the visible (filtered) list."""
+
+        index = self.filter_model.index(row, 0)
+        if not index.isValid():
+            return
+        self.queue_list.selectionModel().select(
+            index, QItemSelectionModel.SelectionFlag.ClearAndSelect
+        )
+        self.queue_list.setCurrentIndex(index)
+
     def _selected_queue_row(self) -> QueueRowSnapshot | None:
-        indexes = self.table.selectionModel().selectedRows()
+        indexes = self.queue_list.selectionModel().selectedIndexes()
         if not indexes:
             return None
         source_index = self.filter_model.mapToSource(indexes[0])
@@ -463,7 +608,7 @@ class QueuePanel(QWidget):
 
     @Slot()
     def _filter_changed(self) -> None:
-        self.table.clearSelection()
+        self.queue_list.clearSelection()
         self._sync_results_state()
         self._update_controls()
 
@@ -473,7 +618,7 @@ class QueuePanel(QWidget):
         visible = self.filter_model.rowCount()
         loaded = self.model.rowCount()
         empty = total == 0 or (self.filter_model.filter_active and visible == 0)
-        self.results_stack.setCurrentWidget(self.empty_state if empty else self.table)
+        self.results_stack.setCurrentWidget(self.empty_state if empty else self.queue_list)
         if total == 0:
             self.empty_title.setText("Nenhum download ainda")
             self.empty_detail.setText(
@@ -606,7 +751,7 @@ class QueuePanel(QWidget):
         self.cancelled_label.setText(f"Cancelados: {counters.cancelled}")
 
     def _update_controls(self) -> None:
-        selected = self._selected_queue_row() if hasattr(self, "table") else None
+        selected = self._selected_queue_row() if hasattr(self, "queue_list") else None
         recovery = self._selected_recovery_row() if hasattr(self, "recovery_table") else None
         enabled = not self._action_pending
         active_count = self._counters.pending + self._counters.running
