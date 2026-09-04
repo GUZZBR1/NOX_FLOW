@@ -243,7 +243,7 @@ def main() -> int:
         app.processEvents()
 
         page_widgets = {
-            "Início": ("homeUrl", "homeAnalyze"),
+            "Início": ("homeUrl", "homeAnalyze", "recentDownloadsHeading"),
             "Produção": (
                 "productionLinkUrl",
                 "productionLinkAnalyze",
@@ -265,17 +265,7 @@ def main() -> int:
                 "analyzeSource",
                 "sourceTable",
                 "selectAllVisible",
-                "downloadsSearch",
-                "downloadsStateFilter",
-                "downloadsArtifactFilter",
                 "queueList",
-                "pauseDownloads",
-                "resumeDownloads",
-                "cancelDownloadItem",
-                "cancelDownloadArtifact",
-                "retryDownload",
-                "cancelAllDownloads",
-                "refreshDownloads",
             ),
             "Histórico": (
                 "historySearch",
@@ -308,7 +298,19 @@ def main() -> int:
             window.show_page(page_name)
             app.processEvents()
             page = window.pages.currentWidget()
-            scroll = page if isinstance(page, QScrollArea) else None
+            if isinstance(page, QScrollArea):
+                scroll: QScrollArea | None = page
+            elif page_name == "Produção":
+                # The rail sits outside the scroll area (see main_window.py),
+                # so the page itself is a plain shell wrapping both; find the
+                # nested scroll area to keep checking reachability through it
+                # exactly as for every other page.
+                scroll = page.findChild(QScrollArea)
+            else:
+                # Início has no page-level scroll area at all; a page-scoped
+                # search here would find the recent-downloads strip's own
+                # small horizontal scroll area instead, which is unrelated.
+                scroll = None
             missing: list[str] = []
             hidden_by_state: list[str] = []
             unreachable: list[str] = []

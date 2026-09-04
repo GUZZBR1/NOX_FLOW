@@ -1,5 +1,9 @@
 .venv/
 .venv-windows-*/
+node_modules/
+.env
+.env.*
+!.env.example
 .agents/
 .codex/
 .omc/

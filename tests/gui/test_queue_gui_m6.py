@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QModelIndex, Qt
-from PySide6.QtWidgets import QMessageBox, QWidget
+from PySide6.QtWidgets import QWidget
 from pytestqt.qtbot import QtBot
 
 from noxflow.application.queue_view import (
@@ -252,30 +252,8 @@ def test_old_generation_page_callback_is_ignored(qtbot: QtBot) -> None:
     assert model.row_snapshot(0).task_id == "task-2"  # type: ignore[union-attr]
 
 
-def test_panel_exposes_queue_actions_counters_and_selection(qtbot: QtBot) -> None:
-    facade = FakeFacade(total=2)
-    panel = QueuePanel(facade, refresh_interval_ms=60_000)
-    qtbot.addWidget(panel)
-    panel.show()
-    qtbot.waitUntil(lambda: panel.model.rowCount() == 2)
-    panel.select_task_row(0)
-
-    assert panel.pending_label.text() == "Pendentes: 2"
-    assert panel.cancel_job_button.isEnabled()
-    click(qtbot, panel.cancel_job_button)
-    qtbot.waitUntil(lambda: bool(facade.actions))
-    assert facade.actions[0] == ("cancel_job", "job-0", None)
-
-    click(qtbot, panel.pause_button)
-    qtbot.waitUntil(lambda: facade.paused)
-    assert panel.resume_button.isEnabled()
-    click(qtbot, panel.resume_button)
-    qtbot.waitUntil(lambda: not facade.paused)
-    panel.stop_refresh()
-
-
-def test_interrupted_row_enables_cancel_buttons(qtbot: QtBot) -> None:
-    class InterruptedFacade(FakeFacade):
+def test_panel_shows_only_active_items_and_updates_log_on_selection(qtbot: QtBot) -> None:
+    class MixedFacade(FakeFacade):
         def request_page(
             self,
             *,
@@ -290,36 +268,30 @@ def test_interrupted_row_enables_cancel_buttons(qtbot: QtBot) -> None:
                 QueuePageSnapshot(
                     generation,
                     0,
-                    1,
-                    (row(0, state=ArtifactTaskState.INTERRUPTED),),
-                    QueueCountersSnapshot(pending=1),
+                    3,
+                    (
+                        row(0, state=ArtifactTaskState.RUNNING),
+                        row(1, state=ArtifactTaskState.COMPLETED),
+                        row(2, state=ArtifactTaskState.FAILED),
+                    ),
+                    QueueCountersSnapshot(running=1, completed=1, failed=1),
                     self.paused,
                 )
             )
 
-    facade = InterruptedFacade(total=1)
+    facade = MixedFacade(total=3)
     panel = QueuePanel(facade, refresh_interval_ms=60_000)
     qtbot.addWidget(panel)
-    qtbot.waitUntil(lambda: panel.model.rowCount() == 1)
-    panel.select_task_row(0)
-
-    assert panel.cancel_job_button.isEnabled()
-    assert panel.cancel_task_button.isEnabled()
-    panel.stop_refresh()
-
-
-def test_cancel_all_requires_explicit_confirmation(qtbot: QtBot, monkeypatch: Any) -> None:
-    facade = FakeFacade()
-    panel = QueuePanel(facade, refresh_interval_ms=60_000)
-    qtbot.addWidget(panel)
+    panel.show()
     qtbot.waitUntil(lambda: panel.model.rowCount() == 3)
-    answers = iter((QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes))
-    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: next(answers))
 
-    click(qtbot, panel.cancel_all_button)
-    assert not any(action[0] == "cancel_all" for action in facade.actions)
-    click(qtbot, panel.cancel_all_button)
-    qtbot.waitUntil(lambda: any(action[0] == "cancel_all" for action in facade.actions))
+    # Only the running item is active; completed/failed belong in Histórico.
+    assert panel.filter_model.rowCount() == 1
+    visible = panel.filter_model.data(panel.filter_model.index(0, 0), Qt.ItemDataRole.UserRole)
+    assert visible.task_id == "task-0"
+
+    panel.select_task_row(0)
+    assert panel.log_text.toPlainText() == ""
     panel.stop_refresh()
 
 

@@ -31,6 +31,7 @@ from noxflow.ports.history import HistoryUiFacade
 from noxflow.presentation.analysis_flow import AnalysisFlowController
 from noxflow.presentation.diagnostic_dialog import DiagnosticDialog
 from noxflow.presentation.diagnostics_page import DiagnosticsPage
+from noxflow.presentation.floating_panel import FloatingPanel, anchor_top_right
 from noxflow.presentation.history_page import HistoryPageWidget
 from noxflow.presentation.home_page import HomePage
 from noxflow.presentation.media_panel import (
@@ -41,6 +42,7 @@ from noxflow.presentation.media_panel import (
 from noxflow.presentation.output_selector import EnqueueReviewOperation, OutputSelector
 from noxflow.presentation.production_page import ProductionPage
 from noxflow.presentation.queue_panel import QueuePanel
+from noxflow.presentation.recent_downloads import RecentDownloadsSection
 from noxflow.presentation.settings_page import SettingsPage
 from noxflow.presentation.source_analysis import SourceAnalysisPanel
 from noxflow.presentation.theme import icon as themed_icon
@@ -197,6 +199,16 @@ class MainWindow(QMainWindow):
         self.analysis_flow.state_changed.connect(self.home_page.set_flow_state)
         self.analysis_flow.status_changed.connect(self.home_page.set_status)
 
+        # Only the primary Início entry gets the recent-downloads strip; the
+        # Link copy embedded in Produção stays a bare URL entry point.
+        self.recent_downloads: RecentDownloadsSection | None = None
+        if history is not None:
+            self.recent_downloads = RecentDownloadsSection(history, parent=self)
+            self.recent_downloads.item_activated.connect(
+                lambda _operation_id: self.show_page("Histórico")
+            )
+            self.home_page.add_section(self.recent_downloads)
+
         # Second URL entry point so a new link can be started from inside
         # Produção without leaving the working page; both instances share
         # the same dispatch/flow signals as the primary Início entry.
@@ -220,14 +232,23 @@ class MainWindow(QMainWindow):
 
         self._page_indexes: dict[str, int] = {}
         self._add_page("Início", self.home_page)
-        self._add_page(
+
+        # The rail sits beside the scroll area, not inside it, so nothing
+        # the page scrolls (a long queue, a tall form) can ever carry the
+        # rail along with it or land on top of it.
+        production_scroll = self._page(
             "Produção",
-            self._page(
-                "Produção",
-                "Cole um link, acompanhe o processo e a fila de downloads.",
-                self.production_page,
-            ),
+            "Cole um link, acompanhe o processo e a fila de downloads.",
+            self.production_page.stack,
         )
+        production_shell = QWidget()
+        production_shell.setObjectName("productionShell")
+        production_shell_layout = QHBoxLayout(production_shell)
+        production_shell_layout.setContentsMargins(0, 0, 0, 0)
+        production_shell_layout.setSpacing(0)
+        production_shell_layout.addWidget(self.production_page.rail)
+        production_shell_layout.addWidget(production_scroll, 1)
+        self._add_page("Produção", production_shell)
         self.history_page: QWidget = (
             HistoryPageWidget(history, self)
             if history is not None
@@ -271,42 +292,38 @@ class MainWindow(QMainWindow):
         self.settings_tabs.setObjectName("settingsTabs")
         self.settings_tabs.addTab(self.settings_page, "Preferências")
         self.settings_tabs.addTab(self._diagnostic_content, "Diagnóstico")
+        settings_body = QWidget()
+        settings_body_layout = QVBoxLayout(settings_body)
+        settings_body_layout.setContentsMargins(0, 0, 0, 0)
+        settings_body_layout.addWidget(self.settings_tabs, 1)
+        version_label = QLabel(f"Versão {__version__}")
+        version_label.setObjectName("settingsVersion")
+        version_label.setProperty("role", "muted")
+        settings_body_layout.addWidget(version_label)
         self._add_page(
             "Configurações",
             self._page(
                 "Configurações",
                 "Preferências e diagnóstico do NoxFlow.",
-                self.settings_tabs,
+                settings_body,
             ),
         )
 
-        shell = QWidget()
-        shell_layout = QHBoxLayout(shell)
-        shell_layout.setContentsMargins(0, 0, 0, 0)
-        shell_layout.setSpacing(0)
-        sidebar = QFrame()
-        sidebar.setObjectName("sideNavigation")
-        sidebar.setFixedWidth(216)
-        sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(16, 22, 16, 20)
-        sidebar_layout.setSpacing(4)
-        brand = QLabel("NOX_FLOW")
-        brand.setObjectName("applicationTitle")
-        version = QLabel(f"Versão {__version__}")
-        version.setProperty("role", "muted")
-        sidebar_layout.addWidget(brand)
-        sidebar_layout.addWidget(version)
-        sidebar_layout.addSpacing(24)
+        self.setCentralWidget(self.pages)
+
+        # Floats over whichever page is current instead of docking a
+        # sidebar column, per the minimalist top-left nav design.
+        self.main_nav = FloatingPanel(self.pages, anchor_top_right, margin=14)
+        self.main_nav.setObjectName("mainNavRail")
+        main_nav_layout = QHBoxLayout(self.main_nav)
+        main_nav_layout.setContentsMargins(6, 6, 6, 6)
+        main_nav_layout.setSpacing(4)
         self.navigation = QButtonGroup(self)
         self.navigation.setExclusive(True)
         self.nav_buttons: dict[str, QPushButton] = {}
-        for name in ("Início", "Produção", "Histórico"):
-            self._add_nav_button(name, sidebar_layout)
-        sidebar_layout.addStretch(1)
-        self._add_nav_button("Configurações", sidebar_layout)
-        shell_layout.addWidget(sidebar)
-        shell_layout.addWidget(self.pages, 1)
-        self.setCentralWidget(shell)
+        for name in ("Início", "Produção", "Histórico", "Configurações"):
+            self._add_nav_button(name, main_nav_layout)
+
         self.show_page("Início")
         self.home_page.focus_url()
 
@@ -323,16 +340,25 @@ class MainWindow(QMainWindow):
     def _add_page(self, name: str, page: QWidget) -> None:
         self._page_indexes[name] = self.pages.addWidget(page)
 
-    def _add_nav_button(self, name: str, layout: QVBoxLayout) -> None:
-        button = QPushButton(f"  {name}")
+    def _add_nav_button(self, name: str, layout: QHBoxLayout) -> None:
+        button = QPushButton()
         button.setObjectName(f"nav{name.replace('ç', 'c').replace('ó', 'o').replace('í', 'i')}")
         button.setAccessibleName(f"Abrir {name}")
+        button.setToolTip(name)
         button.setCheckable(True)
-        button.setProperty("nav", True)
+        button.setProperty("railButton", True)
         icon_name = _NAV_ICONS.get(name)
         if icon_name is not None:
-            button.setIcon(themed_icon(icon_name))
+            inactive_icon = themed_icon(icon_name)
+            active_icon = themed_icon(icon_name, color="#ffffff")
+            button.setIcon(inactive_icon)
             button.setIconSize(QSize(18, 18))
+            button.toggled.connect(
+                lambda checked, b=button, on=active_icon, off=inactive_icon: b.setIcon(
+                    on if checked else off
+                )
+            )
+        button.setFixedSize(36, 36)
         button.clicked.connect(lambda _checked=False, target=name: self.show_page(target))
         self.navigation.addButton(button)
         self.nav_buttons[name] = button
@@ -344,6 +370,7 @@ class MainWindow(QMainWindow):
             return
         was_current = self.pages.currentIndex() == index
         self.pages.setCurrentIndex(index)
+        self.main_nav.raise_()
         button = self.nav_buttons.get(name)
         if button is not None:
             button.setChecked(True)
@@ -353,6 +380,8 @@ class MainWindow(QMainWindow):
             and isinstance(self.history_page, HistoryPageWidget)
         ):
             self.history_page.refresh()
+        if name == "Início" and not was_current and self.recent_downloads is not None:
+            self.recent_downloads.refresh()
 
     def _focus_home_url(self) -> None:
         self.show_page("Início")
@@ -403,7 +432,12 @@ class MainWindow(QMainWindow):
     def _page(title: str, description: str, content: QWidget) -> QWidget:
         body = QWidget()
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(20, 16, 20, 16)
+        # Extra top clearance keeps the heading out from under the floating
+        # top-right nav pill, which overlaps content instead of reserving
+        # its own layout space. Now that the pill is opaque rather than
+        # glass, any residual overlap would visibly clip text, so this
+        # keeps a few extra pixels of breathing room below it.
+        layout.setContentsMargins(20, 72, 20, 16)
         heading = QLabel(title)
         heading.setProperty("role", "pageTitle")
         detail = QLabel(description)

@@ -102,7 +102,13 @@ def test_all_product_pages_remain_reachable_at_175_percent_equivalent(qtbot: QtB
     for name in window._page_indexes:
         window.show_page(name)
         current = window.pages.currentWidget()
-        if name != "Início":
+        if name == "Produção":
+            # The rail sits outside the scroll area (see main_window.py), so
+            # the page itself is a plain shell wrapping both.
+            scroll = current.findChild(QScrollArea)
+            assert scroll is not None
+            assert scroll.widgetResizable()
+        elif name != "Início":
             assert isinstance(current, QScrollArea)
             assert current.widgetResizable()
         assert window.nav_buttons[name].isChecked()

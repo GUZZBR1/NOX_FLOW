@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -101,11 +102,13 @@ class VideoAnalysisPanel(QWidget):
         self.url_input.setObjectName("videoUrl")
         self.url_input.setAccessibleName("URL do vídeo")
         self.url_input.setPlaceholderText("https://www.youtube.com/watch?v=…")
-        self.analyze_button = QPushButton("Analisar")
+        self.analyze_button = QPushButton()
         self.analyze_button.setObjectName("analyzeVideo")
         self.analyze_button.setAccessibleName("Analisar vídeo")
+        self.analyze_button.setToolTip("Analisar vídeo")
         self.analyze_button.setProperty("primary", True)
         self.analyze_button.setIcon(themed_icon("ri.search-line", on_accent=True))
+        self.analyze_button.setFixedWidth(44)
         self.cancel_button = QPushButton("Cancelar")
         self.cancel_button.setObjectName("cancelAnalysis")
         self.cancel_button.setAccessibleName("Cancelar análise do vídeo")
@@ -131,15 +134,23 @@ class VideoAnalysisPanel(QWidget):
         self.metadata_section = CollapsibleSection("Metadados do vídeo", self.result)
         self.metadata_section.setObjectName("analysisMetadataSection")
 
+        entry_row = QHBoxLayout()
+        entry_row.setSpacing(8)
+        entry_row.addWidget(self.url_input, 1)
+        entry_row.addWidget(self.analyze_button)
         form = QFormLayout()
-        form.addRow("URL do vídeo", self.url_input)
+        form.addRow("URL do vídeo", entry_row)
+
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(8)
+        actions_row.addWidget(self.cancel_button, 1)
+        actions_row.addWidget(self.clear_button, 1)
+
         self._body_layout = QVBoxLayout(self)
         self._body_layout.setSpacing(12)
         self._body_layout.addLayout(form)
+        self._body_layout.addLayout(actions_row)
         for widget in (
-            self.analyze_button,
-            self.cancel_button,
-            self.clear_button,
             self.status_label,
             self.progress,
             self.metadata_section,

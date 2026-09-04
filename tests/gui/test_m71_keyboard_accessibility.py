@@ -433,24 +433,27 @@ def test_transcript_track_format_and_enabled_enqueue_work_by_keyboard(qtbot: QtB
     assert "persistido" in panel.status_label.text()
 
 
-def test_download_search_selection_and_supported_action_work_by_keyboard(qtbot: QtBot) -> None:
+def test_download_list_selection_updates_log_by_keyboard(qtbot: QtBot) -> None:
     facade = _QueueFacade()
+    facade.row = QueueRowSnapshot(
+        job_id="job-1",
+        task_id="task-1",
+        item="Video acessivel",
+        artifact=ArtifactKind.VIDEO,
+        state=ArtifactTaskState.RETRY_WAIT,
+        attempt=1,
+        short_error="tempo esgotado",
+    )
     panel = QueuePanel(facade, refresh_interval_ms=60_000)
     _show(qtbot, panel)
     qtbot.waitUntil(lambda: panel.model.rowCount() == 1)
-
-    QTest.keySequence(panel, QKeySequence.StandardKey.Find)
-    assert panel.search_edit.hasFocus()
-    QTest.keyClicks(panel.search_edit, "acessivel")
     qtbot.waitUntil(lambda: panel.filter_model.rowCount() == 1)
+
     panel.queue_list.setFocus()
     QTest.keyClick(panel.queue_list, Qt.Key.Key_Home)
     QTest.keyClick(panel.queue_list, Qt.Key.Key_Space)
-    panel.cancel_task_button.setFocus()
-    QTest.keyClick(panel.cancel_task_button, Qt.Key.Key_Space)
 
-    qtbot.waitUntil(lambda: facade.actions == [("cancel_task", "task-1")])
-    assert panel.status_label.text() != "Aplicando ação…"
+    qtbot.waitUntil(lambda: "tempo esgotado" in panel.log_text.toPlainText())
     panel.stop_refresh()
 
 

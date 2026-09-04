@@ -155,23 +155,29 @@ def test_download_volume_matrix_remains_paginated(qtbot: QtBot, count: int) -> N
     assert facade.requests == [(0, 200)]
 
 
-def test_search_reads_all_ten_thousand_real_rows_in_bounded_pages(qtbot: QtBot) -> None:
+def test_active_filter_reads_all_ten_thousand_real_rows_in_bounded_pages(qtbot: QtBot) -> None:
     rows = tuple(
-        download_row(index, title="Agulha no fim" if index == 9_999 else None)
+        download_row(
+            index,
+            state=ArtifactTaskState.RUNNING if index == 9_999 else ArtifactTaskState.COMPLETED,
+            title="Agulha no fim" if index == 9_999 else None,
+        )
         for index in range(10_000)
     )
     facade = DownloadsFacade(rows)
     panel = QueuePanel(facade, refresh_interval_ms=60_000)
     qtbot.addWidget(panel)
-    qtbot.waitUntil(lambda: panel.model.rowCount() == 200)
 
-    panel.search_edit.setText("agulha no fim")
+    # The permanent active-only filter starts scanning immediately (there is
+    # no user-driven search to wait on anymore), so the model can race
+    # straight past any intermediate row count to the fully-scanned end
+    # state within a single event-loop pass; only that end state is stable
+    # enough to assert on.
     qtbot.waitUntil(
         lambda: panel.model.rowCount() == 10_000 and panel.filter_model.rowCount() == 1,
         timeout=5_000,
     )
 
-    assert panel._selected_queue_row() is None
     assert panel.filter_model.data(panel.filter_model.index(0, QueueColumn.ITEM)) == "Agulha no fim"
     assert facade.requests[0] == (0, 200)
     assert all(limit == 200 for _offset, limit in facade.requests)
@@ -179,65 +185,20 @@ def test_search_reads_all_ten_thousand_real_rows_in_bounded_pages(qtbot: QtBot) 
     panel.stop_refresh()
 
 
-def test_empty_and_no_match_states_are_distinct(qtbot: QtBot) -> None:
+def test_empty_and_no_active_states_are_distinct(qtbot: QtBot) -> None:
     empty_panel = QueuePanel(DownloadsFacade(()), refresh_interval_ms=60_000)
     qtbot.addWidget(empty_panel)
     qtbot.waitUntil(lambda: empty_panel.model.total_rows == 0)
     assert empty_panel.results_stack.currentWidget() is empty_panel.empty_state
     assert empty_panel.empty_title.text() == "Nenhum download ainda"
-    assert not empty_panel.cancel_all_button.isEnabled()
     empty_panel.stop_refresh()
 
-    panel = QueuePanel(DownloadsFacade((download_row(1),)), refresh_interval_ms=60_000)
+    panel = QueuePanel(
+        DownloadsFacade((download_row(1, state=ArtifactTaskState.COMPLETED),)),
+        refresh_interval_ms=60_000,
+    )
     qtbot.addWidget(panel)
     qtbot.waitUntil(lambda: panel.model.rowCount() == 1)
-    panel.search_edit.setText("não existe")
-    qtbot.waitUntil(lambda: panel.empty_title.text() == "Nenhum download encontrado")
-    assert "Ajuste" in panel.empty_detail.text()
-    panel.stop_refresh()
-
-
-def test_actions_are_enabled_only_for_supported_task_states(qtbot: QtBot) -> None:
-    facade = DownloadsFacade(
-        (
-            download_row(1, state=ArtifactTaskState.COMPLETED),
-            download_row(2, state=ArtifactTaskState.FAILED),
-            download_row(3, state=ArtifactTaskState.RUNNING),
-        )
-    )
-    panel = QueuePanel(facade, refresh_interval_ms=60_000)
-    qtbot.addWidget(panel)
-    qtbot.waitUntil(lambda: panel.model.rowCount() == 3)
-
-    panel.select_task_row(0)
-    assert not panel.cancel_job_button.isEnabled()
-    assert not panel.cancel_task_button.isEnabled()
-    assert not panel.retry_button.isEnabled()
-
-    panel.select_task_row(1)
-    assert panel.retry_button.isEnabled()
-    assert not panel.cancel_task_button.isEnabled()
-
-    panel.select_task_row(2)
-    assert panel.cancel_job_button.isEnabled()
-    assert panel.cancel_task_button.isEnabled()
-    assert not panel.retry_button.isEnabled()
-    panel.stop_refresh()
-
-
-def test_download_toolbar_wraps_into_rows_and_search_has_keyboard_focus(qtbot: QtBot) -> None:
-    panel = QueuePanel(DownloadsFacade((download_row(1),)), refresh_interval_ms=60_000)
-    qtbot.addWidget(panel)
-    panel.resize(1024, 640)
-    panel.show()
-    qtbot.waitUntil(lambda: panel.model.rowCount() == 1)
-
-    assert panel.pause_button.geometry().top() < panel.retry_button.geometry().top()
-    qtbot.keyClick(  # type: ignore[no-untyped-call]
-        panel, Qt.Key.Key_F, modifier=Qt.KeyboardModifier.ControlModifier
-    )
-    assert panel.search_edit.hasFocus()
-    panel.search_edit.setText("texto")
-    qtbot.keyClick(panel.search_edit, Qt.Key.Key_Escape)  # type: ignore[no-untyped-call]
-    assert panel.search_edit.text() == ""
+    qtbot.waitUntil(lambda: panel.empty_title.text() == "Nenhum download em andamento")
+    assert "Histórico" in panel.empty_detail.text()
     panel.stop_refresh()

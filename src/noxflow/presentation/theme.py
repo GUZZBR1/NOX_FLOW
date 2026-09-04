@@ -8,37 +8,67 @@ import qtawesome as qta
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import QApplication
 
-BACKGROUND = "#06070a"
-SURFACE = "#0d1017"
-SURFACE_RAISED = "#12161f"
-BORDER = "rgba(255, 255, 255, 0.07)"
-BORDER_STRONG = "rgba(255, 255, 255, 0.14)"
-TEXT = "#f5f7fa"
-TEXT_MUTED = "#8993a4"
-DISABLED_BACKGROUND = "#0a0c11"
-DISABLED_BORDER = "rgba(255, 255, 255, 0.05)"
-DISABLED_TEXT = "#565f6e"
-ACCENT = "#2f7dfa"
-ACCENT_HOVER = "#529bff"
-ACCENT_SOFT = "rgba(47, 125, 250, 0.14)"
-ACCENT_SOFT_BORDER = "rgba(47, 125, 250, 0.35)"
+# Every translucent token below uses #AARRGGBB (not CSS rgba(...,float)) so the
+# same string is valid both inside QSS rules and when passed straight into
+# QColor(...) from Python (the custom-painted queue card delegate does this;
+# QColor cannot parse a CSS-style rgba() string with a 0-1 alpha).
+BACKGROUND = "#010708"
+SURFACE = "#0fffffff"
+SURFACE_RAISED = "#1affffff"
+# Near-opaque (94%) rather than translucent: the main nav pill sits fixed
+# over scrolling content, so anything less than solid lets scrolled text
+# show through it. A sliver of transparency is kept only as a glass hint.
+NAV_SOLID_BG = "#f0010708"
+BORDER = "#1fffffff"
+BORDER_STRONG = "#2effffff"
+TEXT = "#ffffff"
+TEXT_MUTED = "#99ffffff"
+DISABLED_BACKGROUND = "#0affffff"
+DISABLED_BORDER = "#14ffffff"
+DISABLED_TEXT = "#4dffffff"
+ACCENT = "#5dcaa5"
+ACCENT_HOVER = "#7ad9bb"
+ACCENT_TEXT = "#9fe1cb"
+ACCENT_SOFT = "#2e5dcaa5"
+ACCENT_SOFT_BORDER = "#595dcaa5"
+ACCENT_SOFT_STRONG = "#1f5dcaa5"
 SUCCESS = "#42c77a"
 WARNING = "#f4b942"
 ERROR = "#ff667a"
-ICON_COLOR = "#c7cedb"
-ICON_COLOR_ON_ACCENT = "#ffffff"
+ICON_COLOR = "#bfffffff"
+ICON_COLOR_ON_ACCENT = ACCENT_TEXT
+INPUT_BG = "#40000000"
+NAV_ACTIVE_BG = "#24ffffff"
+TRACK_LINE = "#2effffff"
+TRACK_BG = "#0fffffff"
+TRACK_BORDER = "#40ffffff"
+
+# Dark-teal-glass background: a radial glow anchored near the top-right
+# corner, fading through deep teal into near-black.
+_BACKGROUND_GRADIENT = (
+    "qradialgradient(cx:0.85, cy:0.15, radius:1.3, fx:0.85, fy:0.15,"
+    " stop:0 #1f5c63, stop:0.35 #0d2f35, stop:0.7 #06181c, stop:1 #010708)"
+)
 
 
-def icon(name: str, *, on_accent: bool = False, on_danger: bool = False) -> QIcon:
+def icon(
+    name: str,
+    *,
+    on_accent: bool = False,
+    on_danger: bool = False,
+    color: str | None = None,
+) -> QIcon:
     """Return a themed outline icon (Remix Icon set) for buttons and nav items."""
 
-    if on_accent:
-        color = ICON_COLOR_ON_ACCENT
+    if color is not None:
+        chosen = color
+    elif on_accent:
+        chosen = ICON_COLOR_ON_ACCENT
     elif on_danger:
-        color = ERROR
+        chosen = ERROR
     else:
-        color = ICON_COLOR
-    return cast(QIcon, qta.icon(name, color=color))
+        chosen = ICON_COLOR
+    return cast(QIcon, qta.icon(name, color=chosen))
 
 
 def apply_product_theme(app: QApplication) -> None:
@@ -66,11 +96,12 @@ QWidget {{
     font-size: 13px;
     font-family: "Segoe UI", "Inter", sans-serif;
 }}
-QMainWindow, QDialog {{ background: {BACKGROUND}; }}
-QScrollArea {{ background: {BACKGROUND}; border: 0; }}
-QScrollArea > QWidget > QWidget {{ background: {BACKGROUND}; }}
-QLabel#applicationTitle {{ font-size: 20px; font-weight: 600; }}
-QLabel[role="pageTitle"] {{ font-size: 26px; font-weight: 600; }}
+QMainWindow {{ background: {_BACKGROUND_GRADIENT}; }}
+QDialog {{ background: {BACKGROUND}; }}
+QScrollArea {{ background: transparent; border: 0; }}
+QScrollArea > QWidget > QWidget {{ background: transparent; }}
+QLabel#applicationTitle {{ font-size: 20px; font-weight: 500; }}
+QLabel[role="pageTitle"] {{ font-size: 26px; font-weight: 500; }}
 QLabel[role="muted"] {{ color: {TEXT_MUTED}; }}
 QLabel[role="sectionLabel"] {{
     color: {TEXT_MUTED};
@@ -84,15 +115,12 @@ QLabel[semantic="error"] {{ color: {ERROR}; }}
 QFrame[role="card"] {{
     background: {SURFACE};
     border: 1px solid {BORDER};
-    border-radius: 16px;
+    border-radius: 20px;
 }}
-QFrame#sideNavigation {{
-    background: {SURFACE};
-    border: 1px solid {BORDER};
-    border-radius: 0px;
-    border-top: none;
-    border-bottom: none;
-    border-left: none;
+QFrame#mainNavRail {{
+    background: {NAV_SOLID_BG};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 24px;
 }}
 QGroupBox {{
     background: {SURFACE};
@@ -109,9 +137,9 @@ QGroupBox::title {{
     padding: 0 5px;
 }}
 QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDateEdit, QTableView, QListWidget {{
-    background: {SURFACE_RAISED};
+    background: {INPUT_BG};
     border: 1px solid {BORDER};
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 7px 10px;
     selection-background-color: {ACCENT};
 }}
@@ -153,57 +181,46 @@ QDateEdit:focus, QTableView:focus, QListWidget:focus, QPushButton:focus {{
 QPushButton {{
     background: {SURFACE_RAISED};
     border: 1px solid {BORDER};
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 8px 14px;
 }}
-QPushButton:hover {{ border-color: {BORDER_STRONG}; background: #161b26; }}
+QPushButton:hover {{ border-color: {BORDER_STRONG}; background: {BORDER}; }}
 QPushButton:pressed {{ background: {SURFACE}; }}
-QPushButton:disabled {{ color: #687587; background: {SURFACE}; }}
+QPushButton:disabled {{ color: {DISABLED_TEXT}; background: {DISABLED_BACKGROUND}; }}
 QPushButton[primary="true"] {{
-    background: {ACCENT}; color: white; border-color: {ACCENT}; font-weight: 600;
+    background: {ACCENT_SOFT}; color: {ACCENT_TEXT}; border: 1px solid {ACCENT_SOFT_BORDER};
+    font-weight: 500;
 }}
-QPushButton[primary="true"]:hover {{ background: {ACCENT_HOVER}; border-color: {ACCENT_HOVER}; }}
+QPushButton[primary="true"]:hover {{ background: {ACCENT_SOFT_BORDER}; }}
 QPushButton[primary="true"]:disabled {{
     color: {DISABLED_TEXT}; background: {DISABLED_BACKGROUND}; border-color: {DISABLED_BORDER};
 }}
 QPushButton[danger="true"] {{ color: {ERROR}; }}
-QPushButton[danger="true"]:hover {{ border-color: {ERROR}; background: #28151b; }}
+QPushButton[danger="true"]:hover {{ border-color: {ERROR}; background: #40ff667a; }}
 QPushButton[danger="true"]:disabled {{ color: {DISABLED_TEXT}; border-color: {DISABLED_BORDER}; }}
-QPushButton[nav="true"] {{
-    text-align: left;
-    padding: 10px 12px;
-    border: 1px solid transparent;
-    border-radius: 10px;
-    background: transparent;
-    color: {TEXT_MUTED};
-    font-weight: 500;
-}}
-QPushButton[nav="true"]:hover {{ background: {SURFACE_RAISED}; color: {TEXT}; }}
-QPushButton[nav="true"]:checked {{
-    background: {ACCENT_SOFT};
-    border: 1px solid {ACCENT_SOFT_BORDER};
-    color: {TEXT};
-    font-weight: 600;
-}}
-QFrame#productionRail {{
-    background: {SURFACE_RAISED};
-    border: 1px solid {BORDER};
-    border-top: none;
-    border-bottom: none;
-    border-right: none;
-}}
+QFrame#productionRail {{ background: transparent; border: none; }}
+QFrame#productionRailLine {{ background: {TRACK_LINE}; border: none; }}
 QPushButton[railButton="true"] {{
     padding: 10px;
     border: 1px solid transparent;
-    border-radius: 10px;
+    border-radius: 18px;
     background: transparent;
     color: {TEXT_MUTED};
 }}
-QPushButton[railButton="true"]:hover {{ background: {SURFACE}; color: {TEXT}; }}
+QPushButton[railButton="true"]:hover {{ background: {SURFACE}; }}
 QPushButton[railButton="true"]:checked {{
-    background: {ACCENT_SOFT};
-    border: 1px solid {ACCENT_SOFT_BORDER};
-    color: {ACCENT_HOVER};
+    background: {NAV_ACTIVE_BG};
+    border: 1px solid transparent;
+}}
+QPushButton[trackButton="true"] {{
+    border: 2px solid {TRACK_BORDER};
+    border-radius: 22px;
+    background: {TRACK_BG};
+}}
+QPushButton[trackButton="true"]:hover {{ border-color: {BORDER_STRONG}; }}
+QPushButton[trackButton="true"]:checked {{
+    border: 2px solid {ACCENT};
+    background: {ACCENT_SOFT_STRONG};
 }}
 QListView#queueList {{
     background: transparent;
@@ -211,7 +228,7 @@ QListView#queueList {{
     padding: 0;
 }}
 QHeaderView::section {{
-    background: {SURFACE}; color: {TEXT_MUTED}; padding: 8px;
+    background: transparent; color: {TEXT_MUTED}; padding: 8px;
     border: 0; border-bottom: 1px solid {BORDER};
 }}
 QTableView {{

@@ -434,19 +434,17 @@ def main() -> int:
         window.queue_panel.select_task_row(1)
         assert window.queue_panel.model.rowCount() == 4
         capture("11-fila-ativa")
-        queue.rows = (_queue_row("concluida", ArtifactTaskState.COMPLETED),)
-        queue.recovery_rows = ()
-        window.queue_panel.refresh()
-        window.queue_panel.select_task_row(0)
-        capture("12-fila-concluida")
+        # Completed/failed/cancelled items live in Histórico now; this list
+        # only ever shows active/queued work, so all of those states collapse
+        # into the same "nothing in progress" empty view.
         queue.rows = (
+            _queue_row("concluida", ArtifactTaskState.COMPLETED),
             _queue_row("falhou", ArtifactTaskState.FAILED, ArtifactKind.AUDIO),
             _queue_row("cancelada", ArtifactTaskState.CANCELLED, ArtifactKind.TRANSCRIPT),
         )
+        queue.recovery_rows = ()
         window.queue_panel.refresh()
-        window.queue_panel.select_task_row(0)
-        assert window.queue_panel.retry_button.isEnabled()
-        capture("13-fila-falha-cancelamento")
+        capture("12-fila-sem-itens-ativos")
 
         window.show_page("Histórico")
         history_page.refresh()

@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
-    QHBoxLayout,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from noxflow.presentation.theme import ACCENT_TEXT
 from noxflow.presentation.theme import icon as themed_icon
+
+_RAIL_WIDTH = 84
 
 _SECTIONS: tuple[tuple[str, str, str], ...] = (
     ("link", "ri.link", "Link"),
@@ -42,11 +44,16 @@ class _CurrentOnlyStack(QStackedWidget):
 
 
 class ProductionPage(QWidget):
-    """Host the Link, Processo and Download sub-screens behind an icon rail.
+    """Own the Link/Processo/Download stack and its status-track rail.
 
-    The rail stays visible at all times; it is not a toggled overlay. Each
-    sub-screen is an existing, self-contained widget reparented as-is, so
-    this class only owns navigation between them.
+    ``.stack`` and ``.rail`` are built here but deliberately left out of any
+    layout of this widget's own: MainWindow places ``.rail`` as a sibling of
+    the scroll area that wraps ``.stack``, not inside it, so the rail sits
+    outside the scrolling region entirely. A rail nested inside the scrolled
+    content would still travel with it whenever that content needs to
+    scroll; as a sibling of the scroll area it cannot be affected by that
+    scrolling at all, and it keeps its own reserved column so it can never
+    overlap the content either.
     """
 
     def __init__(
@@ -70,37 +77,45 @@ class ProductionPage(QWidget):
             name: self.stack.addWidget(widget) for name, widget in views.items()
         }
 
-        rail = QFrame()
-        rail.setObjectName("productionRail")
-        rail.setFixedWidth(48)
-        rail_layout = QVBoxLayout(rail)
-        rail_layout.setContentsMargins(4, 12, 4, 12)
-        rail_layout.setSpacing(4)
+        self.rail = QFrame(self)
+        self.rail.setObjectName("productionRail")
+        self.rail.setFixedWidth(_RAIL_WIDTH)
+        rail_layout = QVBoxLayout(self.rail)
+        rail_layout.setContentsMargins(0, 0, 0, 0)
+        rail_layout.setSpacing(0)
+        rail_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        rail_layout.addStretch(1)
 
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self._buttons: dict[str, QPushButton] = {}
-        for name, icon_name, label in _SECTIONS:
+        for index, (name, icon_name, label) in enumerate(_SECTIONS):
+            if index > 0:
+                line = QFrame()
+                line.setObjectName("productionRailLine")
+                line.setFixedSize(2, 32)
+                rail_layout.addWidget(line, alignment=Qt.AlignmentFlag.AlignHCenter)
             button = QPushButton()
             button.setObjectName(f"productionRail{label}")
             button.setAccessibleName(label)
             button.setToolTip(label)
             button.setCheckable(True)
-            button.setProperty("railButton", True)
-            button.setIcon(themed_icon(icon_name))
+            button.setProperty("trackButton", True)
+            inactive_icon = themed_icon(icon_name)
+            active_icon = themed_icon(icon_name, color=ACCENT_TEXT)
+            button.setIcon(inactive_icon)
             button.setIconSize(QSize(18, 18))
-            button.setFixedSize(36, 36)
+            button.setFixedSize(44, 44)
+            button.toggled.connect(
+                lambda checked, b=button, on=active_icon, off=inactive_icon: b.setIcon(
+                    on if checked else off
+                )
+            )
             button.clicked.connect(lambda _checked=False, target=name: self.show_section(target))
             self._group.addButton(button)
             self._buttons[name] = button
             rail_layout.addWidget(button)
         rail_layout.addStretch(1)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(self.stack, 1)
-        layout.addWidget(rail)
 
         self.show_section("link")
 

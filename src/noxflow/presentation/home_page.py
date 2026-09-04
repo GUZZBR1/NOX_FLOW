@@ -77,18 +77,26 @@ class HomePage(QWidget):
         tips.setWordWrap(True)
         tips.setProperty("role", "muted")
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
-        layout.addWidget(title)
-        layout.addWidget(description)
-        layout.addSpacing(12)
-        layout.addWidget(card)
-        layout.addWidget(tips)
-        layout.addStretch(1)
+        self._layout = QVBoxLayout(self)
+        # Extra top clearance keeps the title out from under the floating
+        # top-right nav pill on the Início page (this widget is reused,
+        # unchanged, as the Link section inside Produção). The pill is
+        # opaque, so any residual overlap would visibly clip text.
+        self._layout.setContentsMargins(24, 72, 24, 24)
+        self._layout.setSpacing(16)
+        self._layout.addWidget(title)
+        self._layout.addWidget(description)
+        self._layout.addSpacing(12)
+        self._layout.addWidget(card)
+        self._layout.addWidget(tips)
+        self._layout.addStretch(1)
 
         self.url_input.returnPressed.connect(self.start_analysis)
         self.analyze_button.clicked.connect(self.start_analysis)
+
+    def add_section(self, widget: QWidget) -> None:
+        """Insert extra content below the URL card, above the trailing stretch."""
+        self._layout.insertWidget(self._layout.count() - 1, widget)
 
     def focus_url(self) -> None:
         self.url_input.setFocus()

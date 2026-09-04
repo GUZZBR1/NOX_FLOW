@@ -18,19 +18,15 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QFileDialog,
     QFrame,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListView,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QStackedWidget,
@@ -42,11 +38,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from noxflow.domain.queue import ArtifactKind, ArtifactTaskState, RecoveryAction
+from noxflow.domain.queue import ArtifactTaskState, RecoveryAction
 from noxflow.presentation.collapsible_section import CollapsibleSection
 from noxflow.presentation.queue_model import (
     DownloadsFilterProxyModel,
-    QueueCountersSnapshot,
     QueuePageSnapshot,
     QueueRowSnapshot,
     QueueTableModel,
@@ -181,6 +176,19 @@ def _percent_text(row: QueueRowSnapshot) -> str:
     return f"{row.progress.fraction * 100:.0f}%"
 
 
+# Completed/failed/cancelled/duplicate items already live in Histórico;
+# this panel now only ever surfaces work that is still active or queued.
+_ACTIVE_STATES = frozenset(
+    {
+        ArtifactTaskState.PENDING,
+        ArtifactTaskState.READY,
+        ArtifactTaskState.RUNNING,
+        ArtifactTaskState.RETRY_WAIT,
+        ArtifactTaskState.PAUSED,
+    }
+)
+
+
 class _CallbackBridge(QObject):
     recovery_arrived = Signal(object)
     recovery_failed = Signal(int, str)
@@ -212,12 +220,11 @@ class QueuePanel(QWidget):
         self._recovery_generation = 0
         self._recovery_in_flight = False
         self._action_pending = False
-        self._paused = False
-        self._counters = QueueCountersSnapshot()
 
         self.model = QueueTableModel(facade.request_page, page_size=page_size, parent=self)
         self.filter_model = DownloadsFilterProxyModel(self)
         self.filter_model.setSourceModel(self.model)
+        self.filter_model.set_filters(states=_ACTIVE_STATES)
         self.recovery_model = RecoveryTableModel(self)
         self._build_ui()
 
@@ -247,124 +254,6 @@ class QueuePanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-
-        description = QLabel(
-            "Acompanhe o processamento, corrija falhas e controle os downloads em andamento."
-        )
-        description.setObjectName("downloadsDescription")
-        description.setWordWrap(True)
-        description.setProperty("role", "muted")
-        layout.addWidget(description)
-
-        counters = QGridLayout()
-        counters.setHorizontalSpacing(16)
-        self.pending_label = QLabel("Pendentes: 0")
-        self.running_label = QLabel("Em execução: 0")
-        self.completed_label = QLabel("Concluídos: 0")
-        self.failed_label = QLabel("Falharam: 0")
-        self.cancelled_label = QLabel("Cancelados: 0")
-        for index, label in enumerate(
-            (
-                self.pending_label,
-                self.running_label,
-                self.completed_label,
-                self.failed_label,
-                self.cancelled_label,
-            )
-        ):
-            label.setObjectName("downloadsCounter")
-            counters.addWidget(label, index // 3, index % 3)
-        counters.setColumnStretch(3, 1)
-        layout.addLayout(counters)
-
-        filters = QGridLayout()
-        search_label = QLabel("&Buscar")
-        self.search_edit = QLineEdit()
-        self.search_edit.setObjectName("downloadsSearch")
-        self.search_edit.setPlaceholderText("Título, estado, erro ou identificador")
-        self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.setAccessibleName("Buscar downloads")
-        self.search_edit.setAccessibleDescription(
-            "Filtra os downloads reais; páginas adicionais são consultadas em blocos de 200."
-        )
-        search_label.setBuddy(self.search_edit)
-        self.state_filter = QComboBox()
-        self.state_filter.setObjectName("downloadsStateFilter")
-        self.state_filter.setAccessibleName("Filtrar por estado")
-        self.state_filter.addItem("Todos os estados", None)
-        self.state_filter.addItem(
-            "Ativos",
-            frozenset(
-                {
-                    ArtifactTaskState.PENDING,
-                    ArtifactTaskState.READY,
-                    ArtifactTaskState.RUNNING,
-                    ArtifactTaskState.RETRY_WAIT,
-                    ArtifactTaskState.PAUSED,
-                }
-            ),
-        )
-        self.state_filter.addItem(
-            "Concluídos",
-            frozenset({ArtifactTaskState.COMPLETED, ArtifactTaskState.SKIPPED_DUPLICATE}),
-        )
-        self.state_filter.addItem("Com falha", frozenset({ArtifactTaskState.FAILED}))
-        self.state_filter.addItem("Cancelados", frozenset({ArtifactTaskState.CANCELLED}))
-        self.artifact_filter = QComboBox()
-        self.artifact_filter.setObjectName("downloadsArtifactFilter")
-        self.artifact_filter.setAccessibleName("Filtrar por tipo")
-        self.artifact_filter.addItem("Todos os tipos", None)
-        self.artifact_filter.addItem("Vídeo", ArtifactKind.VIDEO)
-        self.artifact_filter.addItem("MP3", ArtifactKind.AUDIO)
-        self.artifact_filter.addItem("Transcrição", ArtifactKind.TRANSCRIPT)
-        filters.addWidget(search_label, 0, 0)
-        filters.addWidget(self.search_edit, 0, 1, 1, 3)
-        filters.addWidget(self.state_filter, 1, 1)
-        filters.addWidget(self.artifact_filter, 1, 2)
-        filters.setColumnStretch(3, 1)
-        layout.addLayout(filters)
-
-        controls = QGridLayout()
-        controls.setHorizontalSpacing(8)
-        controls.setVerticalSpacing(8)
-        self.pause_button = QPushButton("&Pausar")
-        self.pause_button.setObjectName("pauseDownloads")
-        self.pause_button.setIcon(themed_icon("ri.pause-line"))
-        self.resume_button = QPushButton("&Retomar")
-        self.resume_button.setObjectName("resumeDownloads")
-        self.resume_button.setIcon(themed_icon("ri.play-line"))
-        self.cancel_job_button = QPushButton("Cancelar &item")
-        self.cancel_job_button.setObjectName("cancelDownloadItem")
-        self.cancel_job_button.setProperty("danger", True)
-        self.cancel_job_button.setIcon(themed_icon("ri.close-line", on_danger=True))
-        self.cancel_task_button = QPushButton("Cancelar &artefato")
-        self.cancel_task_button.setObjectName("cancelDownloadArtifact")
-        self.cancel_task_button.setProperty("danger", True)
-        self.cancel_task_button.setIcon(themed_icon("ri.close-circle-line", on_danger=True))
-        self.retry_button = QPushButton("&Tentar novamente")
-        self.retry_button.setObjectName("retryDownload")
-        self.retry_button.setIcon(themed_icon("ri.restart-line"))
-        self.cancel_all_button = QPushButton("Cancelar &todos")
-        self.cancel_all_button.setObjectName("cancelAllDownloads")
-        self.cancel_all_button.setProperty("danger", True)
-        self.cancel_all_button.setIcon(themed_icon("ri.stop-circle-line", on_danger=True))
-        self.refresh_button = QPushButton("At&ualizar")
-        self.refresh_button.setObjectName("refreshDownloads")
-        self.refresh_button.setIcon(themed_icon("ri.refresh-line"))
-        for index, button in enumerate(
-            (
-                self.pause_button,
-                self.resume_button,
-                self.cancel_job_button,
-                self.cancel_task_button,
-                self.retry_button,
-                self.cancel_all_button,
-                self.refresh_button,
-            )
-        ):
-            controls.addWidget(button, index // 4, index % 4)
-        controls.setColumnStretch(3, 1)
-        layout.addLayout(controls)
 
         self.queue_list = QListView()
         self.queue_list.setObjectName("queueList")
@@ -464,20 +353,6 @@ class QueuePanel(QWidget):
         self.status_label.setText("Carregando downloads…")
         layout.addWidget(self.status_label)
 
-        self.pause_button.clicked.connect(self._pause)
-        self.resume_button.clicked.connect(self._resume)
-        self.cancel_job_button.clicked.connect(self._cancel_job)
-        self.cancel_task_button.clicked.connect(self._cancel_task)
-        self.retry_button.clicked.connect(self._manual_retry)
-        self.cancel_all_button.clicked.connect(self._confirm_cancel_all)
-        self.refresh_button.clicked.connect(self.refresh)
-        self.search_edit.textChanged.connect(self._apply_filters)
-        self.state_filter.currentIndexChanged.connect(self._apply_filters)
-        self.artifact_filter.currentIndexChanged.connect(self._apply_filters)
-        find_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
-        find_shortcut.activated.connect(self.search_edit.setFocus)
-        clear_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.search_edit)
-        clear_shortcut.activated.connect(self.search_edit.clear)
         self.recovery_resume_button.clicked.connect(
             lambda: self._resolve_recovery(RecoveryAction.RESUME)
         )
@@ -513,8 +388,6 @@ class QueuePanel(QWidget):
     def _page_applied(self, value: object) -> None:
         if not isinstance(value, QueuePageSnapshot):
             return
-        self._paused = value.paused
-        self._set_counters(value.counters)
         self._sync_results_state()
         self._update_controls()
         self.state_changed.emit()
@@ -597,16 +470,6 @@ class QueuePanel(QWidget):
         self._update_controls()
 
     @Slot()
-    def _apply_filters(self) -> None:
-        states = cast(frozenset[ArtifactTaskState] | None, self.state_filter.currentData())
-        artifact = cast(ArtifactKind | None, self.artifact_filter.currentData())
-        self.filter_model.set_filters(
-            search=self.search_edit.text(),
-            states=states,
-            artifact=artifact,
-        )
-
-    @Slot()
     def _filter_changed(self) -> None:
         self.queue_list.clearSelection()
         self._sync_results_state()
@@ -617,71 +480,30 @@ class QueuePanel(QWidget):
         total = self.model.total_rows
         visible = self.filter_model.rowCount()
         loaded = self.model.rowCount()
-        empty = total == 0 or (self.filter_model.filter_active and visible == 0)
+        empty = total == 0 or visible == 0
         self.results_stack.setCurrentWidget(self.empty_state if empty else self.queue_list)
         if total == 0:
             self.empty_title.setText("Nenhum download ainda")
             self.empty_detail.setText(
-                "Os itens adicionados em Resultados aparecerão aqui para acompanhamento."
+                "Os itens adicionados em Produção aparecerão aqui para acompanhamento."
             )
             self.status_label.setText("Fila vazia.")
-        elif self.filter_model.filter_active and visible == 0:
-            self.empty_title.setText("Nenhum download encontrado")
-            self.empty_detail.setText("Ajuste a busca ou os filtros para ver outros downloads.")
+        elif visible == 0:
+            self.empty_title.setText("Nenhum download em andamento")
+            self.empty_detail.setText(
+                "Itens concluídos, com falha ou cancelados aparecem no Histórico."
+            )
             if self.model.canFetchMore():
                 self.status_label.setText(f"Procurando em {loaded} de {total} downloads…")
             else:
-                self.status_label.setText(f"Nenhum resultado em {total} downloads.")
-        elif self.filter_model.filter_active:
-            suffix = " · busca em andamento" if self.model.canFetchMore() else ""
-            self.status_label.setText(
-                f"{visible} resultado(s) em {loaded} de {total or loaded} downloads{suffix}."
-            )
+                self.status_label.setText("Nenhum download em andamento no momento.")
         elif total is not None:
-            self.status_label.setText(f"Exibindo {loaded} de {total} downloads.")
+            suffix = " · carregando mais…" if self.model.canFetchMore() else ""
+            self.status_label.setText(f"{visible} download(s) em andamento{suffix}.")
 
     @Slot()
     def _recovery_selection_changed(self) -> None:
         self._update_controls()
-
-    @Slot()
-    def _pause(self) -> None:
-        self._start_action(self._facade.pause_queue)
-
-    @Slot()
-    def _resume(self) -> None:
-        self._start_action(self._facade.resume_queue)
-
-    @Slot()
-    def _cancel_job(self) -> None:
-        row = self._selected_queue_row()
-        if row is not None:
-            self._start_action(self._facade.cancel_job, row.job_id)
-
-    @Slot()
-    def _cancel_task(self) -> None:
-        row = self._selected_queue_row()
-        if row is not None:
-            self._start_action(self._facade.cancel_task, row.task_id)
-
-    @Slot()
-    def _manual_retry(self) -> None:
-        row = self._selected_queue_row()
-        if row is not None:
-            self._start_action(self._facade.manual_retry, row.task_id)
-
-    @Slot()
-    def _confirm_cancel_all(self) -> None:
-        answer = QMessageBox.question(
-            self,
-            "Cancelar fila",
-            "Cancelar todos os Jobs pendentes e solicitar o cancelamento "
-            "dos que estão em execução?",
-            QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if answer is QMessageBox.StandardButton.Yes:
-            self._start_action(self._facade.cancel_all)
 
     def _resolve_recovery(self, action: RecoveryAction) -> None:
         row = self._selected_recovery_row()
@@ -742,36 +564,10 @@ class QueuePanel(QWidget):
     def _show_error(self, message: str) -> None:
         self.status_label.setText(message or "Falha ao atualizar a fila.")
 
-    def _set_counters(self, counters: QueueCountersSnapshot) -> None:
-        self._counters = counters
-        self.pending_label.setText(f"Pendentes: {counters.pending}")
-        self.running_label.setText(f"Em execução: {counters.running}")
-        self.completed_label.setText(f"Concluídos: {counters.completed}")
-        self.failed_label.setText(f"Falharam: {counters.failed}")
-        self.cancelled_label.setText(f"Cancelados: {counters.cancelled}")
-
     def _update_controls(self) -> None:
         selected = self._selected_queue_row() if hasattr(self, "queue_list") else None
         recovery = self._selected_recovery_row() if hasattr(self, "recovery_table") else None
         enabled = not self._action_pending
-        active_count = self._counters.pending + self._counters.running
-        cancellable = selected is not None and selected.state in {
-            ArtifactTaskState.PENDING,
-            ArtifactTaskState.READY,
-            ArtifactTaskState.RUNNING,
-            ArtifactTaskState.RETRY_WAIT,
-            ArtifactTaskState.PAUSED,
-            ArtifactTaskState.INTERRUPTED,
-        }
-        self.pause_button.setEnabled(enabled and not self._paused and active_count > 0)
-        self.resume_button.setEnabled(enabled and self._paused and active_count > 0)
-        self.cancel_job_button.setEnabled(enabled and cancellable)
-        self.cancel_task_button.setEnabled(enabled and cancellable)
-        self.retry_button.setEnabled(
-            enabled and selected is not None and selected.state is ArtifactTaskState.FAILED
-        )
-        self.cancel_all_button.setEnabled(enabled and active_count > 0)
-        self.refresh_button.setEnabled(enabled)
         self.recovery_resume_button.setEnabled(
             enabled and recovery is not None and recovery.resumable
         )
