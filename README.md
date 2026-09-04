@@ -19,10 +19,12 @@ uv sync --extra dev
 noxflow-gui
 ```
 
-A interface possui as áreas **Início**, **Resultados**, **Downloads**, **Histórico**,
-**Configurações** e **Diagnóstico**. Cole uma URL única no Início; o produto reconhece vídeo,
-Shorts, playlist ou canal e encaminha ao fluxo real correspondente. Resultados mantém listagem
-progressiva, filtros, seleção e configuração de mídia/legendas. As transcrições exportam TXT,
+A interface possui as áreas **Início**, **Produção** e **Histórico**, além de
+**Configurações** (que reúne Preferências e Diagnóstico). Cole uma URL única no Início; o produto
+reconhece vídeo, Shorts, playlist ou canal e encaminha ao fluxo real correspondente. Produção
+reúne, atrás de um rail de ícones sempre visível, o Link (nova URL sem sair da tela), o Processo
+(listagem progressiva, filtros, seleção e configuração de mídia/legendas) e o Download (fila
+persistente). As transcrições exportam TXT,
 Markdown, SRT, VTT e JSON a partir de legendas existentes. A mídia descobre formatos somente sob
 demanda e oferece:
 
@@ -43,7 +45,8 @@ confirmam integridade. Cancelamento encerra yt-dlp/FFmpeg e não publica parcial
 ## Downloads e histórico
 
 Os botões **Adicionar à fila** persistem um Job por vídeo; vídeo, MP3 e transcrição são subtarefas
-independentes. A aba **Fila** mantém ordem FIFO, concorrência padrão 2 (configurável entre 1 e 4),
+independentes. A seção **Download** (dentro de Produção) mantém ordem FIFO, concorrência padrão 2
+(configurável entre 1 e 4),
 no máximo um FFmpeg pesado simultâneo, pausa sem destruir o trabalho corrente, cancelamento por
 artefato/Job/global, retry transitório com backoff 2/5 s e attempts auditáveis. Jobs sobrevivem ao
 fechamento. No startup, tarefas abandonadas entram em recovery antes de o scheduler ser liberado;

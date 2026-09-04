@@ -209,16 +209,16 @@ def test_actions_are_enabled_only_for_supported_task_states(qtbot: QtBot) -> Non
     qtbot.addWidget(panel)
     qtbot.waitUntil(lambda: panel.model.rowCount() == 3)
 
-    panel.table.selectRow(0)
+    panel.select_task_row(0)
     assert not panel.cancel_job_button.isEnabled()
     assert not panel.cancel_task_button.isEnabled()
     assert not panel.retry_button.isEnabled()
 
-    panel.table.selectRow(1)
+    panel.select_task_row(1)
     assert panel.retry_button.isEnabled()
     assert not panel.cancel_task_button.isEnabled()
 
-    panel.table.selectRow(2)
+    panel.select_task_row(2)
     assert panel.cancel_job_button.isEnabled()
     assert panel.cancel_task_button.isEnabled()
     assert not panel.retry_button.isEnabled()

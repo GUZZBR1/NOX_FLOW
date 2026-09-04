@@ -2,9 +2,10 @@
 
 ## Source of truth
 
-- Status: Active for M7
-- Last refreshed: 2026-08-13
-- Primary product surfaces: Início, Resultados, Downloads, Histórico, Configurações e Diagnóstico
+- Status: Active for M9 (nav reduzida a 4 destinos)
+- Last refreshed: 2026-09-04
+- Primary product surfaces: Início, Produção (Link, Processo, Download), Histórico e
+  Configurações (Preferências, Diagnóstico)
 - Evidence reviewed: `README.md`, `docs/arquitetura.md`, `docs/etapa_6_relatorio.md`,
   `src/noxflow/presentation`, `src/noxflow/application`, testes GUI e de escala M3/M6
 
@@ -31,9 +32,11 @@
 
 ## Information architecture
 
-- Primary navigation: sidebar compacta com Início, Resultados, Downloads, Histórico,
-  Configurações e Diagnóstico.
-- Core routes/screens: uma página por item de navegação, hospedada em `QStackedWidget`.
+- Primary navigation: sidebar compacta com Início, Produção, Histórico e Configurações.
+  Produção reúne Link, Processo (antigo Resultados) e Download atrás de um rail vertical de
+  ícones sempre visível; Configurações reúne Preferências e Diagnóstico em abas internas.
+- Core routes/screens: uma página por item de navegação, hospedada em `QStackedWidget`;
+  Produção hospeda um `QStackedWidget` interno próprio, comutado pelo rail.
 - Content hierarchy: título e descrição curtos, ação primária, conteúdo, status/ajuda contextual.
 
 ## Design principles
@@ -81,7 +84,8 @@
 ## Interaction states
 
 - Loading: mensagem curta, ação primária desabilitada e cancelamento quando seguro.
-- Empty: Resultados aponta para Início; Downloads e Histórico explicam ausência de registros.
+- Empty: Processo (dentro de Produção) aponta para Início; Download e Histórico explicam
+  ausência de registros.
 - Error: mensagem compreensível inline; detalhe técnico fica em logs/diagnóstico.
 - Success: feedback não modal e próximo destino opcional.
 - Disabled: controles refletem capabilities reais do domínio.

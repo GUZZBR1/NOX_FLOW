@@ -39,6 +39,7 @@ from noxflow.presentation.media_panel import (
     PlanVideoOperation,
 )
 from noxflow.presentation.output_selector import EnqueueReviewOperation, OutputSelector
+from noxflow.presentation.production_page import ProductionPage
 from noxflow.presentation.queue_panel import QueuePanel
 from noxflow.presentation.settings_page import SettingsPage
 from noxflow.presentation.source_analysis import SourceAnalysisPanel
@@ -48,11 +49,9 @@ from noxflow.presentation.video_analysis import VideoAnalysisPanel
 
 _NAV_ICONS = {
     "Início": "ri.home-4-line",
-    "Resultados": "ri.file-list-3-line",
-    "Downloads": "ri.download-2-line",
+    "Produção": "ri.stack-line",
     "Histórico": "ri.history-line",
     "Configurações": "ri.settings-4-line",
-    "Diagnóstico": "ri.stethoscope-line",
 }
 
 
@@ -198,18 +197,36 @@ class MainWindow(QMainWindow):
         self.analysis_flow.state_changed.connect(self.home_page.set_flow_state)
         self.analysis_flow.status_changed.connect(self.home_page.set_status)
 
-        self._page_indexes: dict[str, int] = {}
-        self._add_page("Início", self.home_page)
-        self._add_page(
-            "Resultados",
-            self._page("Resultados", "Selecione e configure a operação.", self.results_tabs),
-        )
+        # Second URL entry point so a new link can be started from inside
+        # Produção without leaving the working page; both instances share
+        # the same dispatch/flow signals as the primary Início entry.
+        self.production_link_page = HomePage(self.analysis_flow.submit_url, self)
+        self.production_link_page.setObjectName("productionLinkPage")
+        self.production_link_page.url_input.setObjectName("productionLinkUrl")
+        self.production_link_page.analyze_button.setObjectName("productionLinkAnalyze")
+        self.production_link_page.status_label.setObjectName("productionLinkStatus")
+        self.analysis_flow.state_changed.connect(self.production_link_page.set_flow_state)
+        self.analysis_flow.status_changed.connect(self.production_link_page.set_status)
+
         downloads_content: QWidget = self.queue_panel or self._empty(
             "Nenhum download na fila.", "As operações adicionadas aparecerão aqui."
         )
+        self.production_page = ProductionPage(
+            self.production_link_page,
+            self.results_tabs,
+            downloads_content,
+            parent=self,
+        )
+
+        self._page_indexes: dict[str, int] = {}
+        self._add_page("Início", self.home_page)
         self._add_page(
-            "Downloads",
-            self._page("Downloads", "Acompanhe a fila persistente.", downloads_content),
+            "Produção",
+            self._page(
+                "Produção",
+                "Cole um link, acompanhe o processo e a fila de downloads.",
+                self.production_page,
+            ),
         )
         self.history_page: QWidget = (
             HistoryPageWidget(history, self)
@@ -229,10 +246,6 @@ class MainWindow(QMainWindow):
                 "Configurações indisponíveis", "Não foi possível carregar as preferências."
             )
         )
-        self._add_page(
-            "Configurações",
-            self._page("Configurações", "Preferências do NoxFlow.", self.settings_page),
-        )
 
         self.diagnostics_page = DiagnosticsPage(
             diagnostic_operation,
@@ -243,8 +256,8 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self.diagnostics_page.shutdown_completed.connect(self._resume_close)
-        diagnostic_content = QWidget()
-        diagnostic_layout = QVBoxLayout(diagnostic_content)
+        self._diagnostic_content = QWidget()
+        diagnostic_layout = QVBoxLayout(self._diagnostic_content)
         diagnostic_layout.setContentsMargins(0, 0, 0, 0)
         diagnostic_layout.addWidget(self.diagnostics_page, 1)
         diagnostic_button = QPushButton("Abrir diagnóstico em janela")
@@ -253,8 +266,18 @@ class MainWindow(QMainWindow):
         diagnostic_button.setIconSize(QSize(16, 16))
         diagnostic_button.clicked.connect(self.open_diagnostic)
         diagnostic_layout.addWidget(diagnostic_button)
+
+        self.settings_tabs = QTabWidget()
+        self.settings_tabs.setObjectName("settingsTabs")
+        self.settings_tabs.addTab(self.settings_page, "Preferências")
+        self.settings_tabs.addTab(self._diagnostic_content, "Diagnóstico")
         self._add_page(
-            "Diagnóstico", self._page("Diagnóstico", "Saúde do ambiente local.", diagnostic_content)
+            "Configurações",
+            self._page(
+                "Configurações",
+                "Preferências e diagnóstico do NoxFlow.",
+                self.settings_tabs,
+            ),
         )
 
         shell = QWidget()
@@ -277,11 +300,10 @@ class MainWindow(QMainWindow):
         self.navigation = QButtonGroup(self)
         self.navigation.setExclusive(True)
         self.nav_buttons: dict[str, QPushButton] = {}
-        for name in ("Início", "Resultados", "Downloads", "Histórico"):
+        for name in ("Início", "Produção", "Histórico"):
             self._add_nav_button(name, sidebar_layout)
         sidebar_layout.addStretch(1)
-        for name in ("Configurações", "Diagnóstico"):
-            self._add_nav_button(name, sidebar_layout)
+        self._add_nav_button("Configurações", sidebar_layout)
         shell_layout.addWidget(sidebar)
         shell_layout.addWidget(self.pages, 1)
         self.setCentralWidget(shell)
@@ -295,8 +317,8 @@ class MainWindow(QMainWindow):
 
         QShortcut(QKeySequence("Ctrl+L"), self, self._focus_home_url)
         QShortcut(QKeySequence("Ctrl+1"), self, lambda: self.show_page("Início"))
-        QShortcut(QKeySequence("Ctrl+2"), self, lambda: self.show_page("Resultados"))
-        QShortcut(QKeySequence("Ctrl+3"), self, lambda: self.show_page("Downloads"))
+        QShortcut(QKeySequence("Ctrl+2"), self, self._show_processo)
+        QShortcut(QKeySequence("Ctrl+3"), self, self._show_download)
 
     def _add_page(self, name: str, page: QWidget) -> None:
         self._page_indexes[name] = self.pages.addWidget(page)
@@ -336,6 +358,14 @@ class MainWindow(QMainWindow):
         self.show_page("Início")
         self.home_page.focus_url()
 
+    def _show_processo(self) -> None:
+        self.show_page("Produção")
+        self.production_page.show_section("processo")
+
+    def _show_download(self) -> None:
+        self.show_page("Produção")
+        self.production_page.show_section("download")
+
     def _route_analysis(self, kind: object) -> None:
         if kind is SourceKind.VIDEO:
             self.results_tabs.setTabVisible(self._video_tab_index, True)
@@ -347,13 +377,13 @@ class MainWindow(QMainWindow):
             assert self._source_tab_index is not None
             self.results_tabs.setTabVisible(self._source_tab_index, True)
             self.results_tabs.setCurrentWidget(self.source_analysis)
-        self.show_page("Resultados")
+        self._show_processo()
 
     @Slot(object)
     def _on_video_completed(self, value: object) -> None:
         if self.video_analysis.output_selector is not None:
             self.video_analysis.output_selector.set_video(value)
-        self.show_page("Resultados")
+        self._show_processo()
 
     def _apply_product_defaults(self, value: object) -> None:
         from noxflow.config.models import AppConfig
@@ -406,7 +436,8 @@ class MainWindow(QMainWindow):
 
     def open_diagnostic(self) -> None:
         if self.diagnostics_page.running:
-            self.show_page("Diagnóstico")
+            self.show_page("Configurações")
+            self.settings_tabs.setCurrentWidget(self._diagnostic_content)
             return
         existing = self._dialog
         if existing is not None and existing.isVisible():

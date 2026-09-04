@@ -207,7 +207,8 @@ def main() -> int:
         details["device_pixel_ratio"] = screen.devicePixelRatio() if screen is not None else None
         details["screen_name"] = screen.name() if screen is not None else None
 
-        window.show_page("Downloads")
+        window.show_page("Produção")
+        window.production_page.show_section("download")
         app.processEvents()
         empty_state = window.findChild(QWidget, "downloadsEmptyState")
         checks["downloads_empty_state_visible"] = bool(
@@ -243,7 +244,9 @@ def main() -> int:
 
         page_widgets = {
             "Início": ("homeUrl", "homeAnalyze"),
-            "Resultados": (
+            "Produção": (
+                "productionLinkUrl",
+                "productionLinkAnalyze",
                 # Both the video-mode and the playlist/channel-mode output
                 # selector reuse the same child object names, so
                 # ``findChild`` below resolves to whichever comes first in
@@ -262,12 +265,10 @@ def main() -> int:
                 "analyzeSource",
                 "sourceTable",
                 "selectAllVisible",
-            ),
-            "Downloads": (
                 "downloadsSearch",
                 "downloadsStateFilter",
                 "downloadsArtifactFilter",
-                "queueTable",
+                "queueList",
                 "pauseDownloads",
                 "resumeDownloads",
                 "cancelDownloadItem",
@@ -295,8 +296,6 @@ def main() -> int:
                 "settingsSubtitleTrackType",
                 "settingsLogLevel",
                 "saveSettings",
-            ),
-            "Diagnóstico": (
                 "diagnosticsSummary",
                 "diagnosticsRecentLogs",
                 "runDiagnosticsPage",
@@ -318,11 +317,28 @@ def main() -> int:
                 if widget is None:
                     missing.append(object_name)
                     continue
-                if page_name == "Resultados":
+                if page_name == "Produção":
+                    assert window.queue_panel is not None
+                    for section, container in (
+                        ("link", window.production_link_page),
+                        ("processo", window.results_tabs),
+                        ("download", window.queue_panel),
+                    ):
+                        if container is widget or container.isAncestorOf(widget):
+                            window.production_page.show_section(section)
+                            app.processEvents()
+                            break
                     for tab_index in range(window.results_tabs.count()):
                         tab = window.results_tabs.widget(tab_index)
                         if tab is not None and (tab is widget or tab.isAncestorOf(widget)):
                             window.results_tabs.setCurrentIndex(tab_index)
+                            app.processEvents()
+                            break
+                if page_name == "Configurações":
+                    for tab_index in range(window.settings_tabs.count()):
+                        tab = window.settings_tabs.widget(tab_index)
+                        if tab is not None and (tab is widget or tab.isAncestorOf(widget)):
+                            window.settings_tabs.setCurrentIndex(tab_index)
                             app.processEvents()
                             break
                 if not widget.isVisibleTo(window):

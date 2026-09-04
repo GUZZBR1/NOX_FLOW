@@ -48,15 +48,13 @@ def _window(qtbot: QtBot) -> MainWindow:
     return window
 
 
-def test_shell_exposes_six_real_navigation_destinations(qtbot: QtBot) -> None:
+def test_shell_exposes_four_real_navigation_destinations(qtbot: QtBot) -> None:
     window = _window(qtbot)
     assert tuple(window._page_indexes) == (
         "Início",
-        "Resultados",
-        "Downloads",
+        "Produção",
         "Histórico",
         "Configurações",
-        "Diagnóstico",
     )
     for name, button in window.nav_buttons.items():
         assert button.accessibleName() == f"Abrir {name}"
@@ -69,11 +67,12 @@ def test_home_is_keyboard_first_and_routes_video_to_results(qtbot: QtBot) -> Non
     qtbot.waitUntil(window.home_page.url_input.hasFocus)
     window.home_page.url_input.setText(VIDEO_URL)
     QTest.keyClick(window.home_page.url_input, Qt.Key.Key_Return)
-    assert window.pages.currentIndex() == window._page_indexes["Resultados"]
+    assert window.pages.currentIndex() == window._page_indexes["Produção"]
+    assert window.production_page.current_section() == "processo"
     qtbot.waitUntil(lambda: window.video_analysis.result.toPlainText() != "")
     assert "Título: Vídeo" in window.video_analysis.result.toPlainText()
 
-    window.show_page("Diagnóstico")
+    window.show_page("Configurações")
     QTest.keySequence(window, QKeySequence("Ctrl+L"))
     assert window.pages.currentIndex() == window._page_indexes["Início"]
     assert window.home_page.url_input.hasFocus()
@@ -199,7 +198,8 @@ def test_diagnostic_page_and_legacy_window_cannot_run_concurrently(qtbot: QtBot)
     qtbot.waitUntil(lambda: window.diagnostics_page.running)
     window.open_diagnostic()
     assert window._dialog is None
-    assert window.pages.currentIndex() == window._page_indexes["Diagnóstico"]
+    assert window.pages.currentIndex() == window._page_indexes["Configurações"]
+    assert window.settings_tabs.currentWidget() is window._diagnostic_content
     release.set()
     qtbot.waitUntil(lambda: not window.diagnostics_page.running)
 

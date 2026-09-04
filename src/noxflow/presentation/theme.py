@@ -185,6 +185,31 @@ QPushButton[nav="true"]:checked {{
     color: {TEXT};
     font-weight: 600;
 }}
+QFrame#productionRail {{
+    background: {SURFACE_RAISED};
+    border: 1px solid {BORDER};
+    border-top: none;
+    border-bottom: none;
+    border-right: none;
+}}
+QPushButton[railButton="true"] {{
+    padding: 10px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: transparent;
+    color: {TEXT_MUTED};
+}}
+QPushButton[railButton="true"]:hover {{ background: {SURFACE}; color: {TEXT}; }}
+QPushButton[railButton="true"]:checked {{
+    background: {ACCENT_SOFT};
+    border: 1px solid {ACCENT_SOFT_BORDER};
+    color: {ACCENT_HOVER};
+}}
+QListView#queueList {{
+    background: transparent;
+    border: none;
+    padding: 0;
+}}
 QHeaderView::section {{
     background: {SURFACE}; color: {TEXT_MUTED}; padding: 8px;
     border: 0; border-bottom: 1px solid {BORDER};
