@@ -29,6 +29,7 @@ CloseApplications=yes
 RestartApplications=no
 UninstallDisplayName=NoxFlow {#AppVersion}
 UninstallDisplayIcon={app}\NoxFlow.exe
+SetupIconFile=icon.ico
 LicenseFile={#SourceDir}\LICENSE
 
 ; Remove only files managed by the application before an in-place reinstall.
@@ -52,7 +53,7 @@ Name: "{group}\NoxFlow"; Filename: "{app}\NoxFlow.exe"
 Name: "{autodesktop}\NoxFlow"; Filename: "{app}\NoxFlow.exe"; Tasks: desktopicon
 
 [Tasks]
-Name: "desktopicon"; Description: "Criar um atalho na área de trabalho"; GroupDescription: "Atalhos adicionais:"; Flags: unchecked
+Name: "desktopicon"; Description: "Criar um atalho na área de trabalho"; GroupDescription: "Atalhos adicionais:"
 
 [Run]
 Filename: "{app}\NoxFlow.exe"; Description: "Abrir NoxFlow"; Flags: nowait postinstall skipifsilent

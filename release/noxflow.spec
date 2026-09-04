@@ -47,7 +47,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     version=str(ROOT / "release" / "version_info.txt"),
-    icon="NONE",
+    icon=str(ROOT / "release" / "icon.ico"),
 )
 
 coll = COLLECT(
