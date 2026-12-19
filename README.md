@@ -76,13 +76,18 @@ Consulte também o [contrato de design](DESIGN.md) e o [relatório M7](docs/etap
 
 ## Baixar músicas com um comando
 
+Requer o ambiente do projeto (`uv sync --extra dev`). No Windows, rode pelo WSL: o script é bash.
+
 ```bash
-scripts/baixar.sh "https://www.youtube.com/watch?v=VIDEO_ID"                # um vídeo
-scripts/baixar.sh "https://www.youtube.com/playlist?list=LISTA" "I:\\Músicas Mario"   # playlist + exporta
+scripts/baixar.sh "https://www.youtube.com/watch?v=VIDEO_ID"
+scripts/baixar.sh "https://www.youtube.com/playlist?list=LISTA" "I:\Músicas Mario"
 ```
 
-Baixa em MP3 192 kbps, pula o que já está no destino e não sobrescreve nada. Opções:
-`--limite N`, `--workers N`, `--bitrate N`. Detalhes em [módulo de IA](docs/modulo_ia.md).
+- Baixa em MP3 192 kbps para `~/Music/NoxFlow`.
+- Com destino, exporta depois. Não sobrescreve nada e pula o que já foi exportado para aquele destino.
+- Opções: `--limite N` (só as N primeiras da playlist), `--workers N` (1 a 4), `--bitrate N`.
+
+Detalhes em [módulo de IA](docs/modulo_ia.md).
 
 ## Módulo de IA
 
