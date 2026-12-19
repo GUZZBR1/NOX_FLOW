@@ -215,3 +215,21 @@ handler do sistema.
 
 `DESIGN.md` é a fonte de verdade e `presentation/theme.py` é o único stylesheet global. Tabelas
 continuam model/view; nenhuma animação foi adicionada à fila, resultados ou histórico.
+
+## D-038 — módulo de IA como interface, não como geração
+
+O módulo `noxflow-ai` deixa agentes pedirem músicas por nome. Ele reutiliza `MediaService`, o
+pipeline M5 de áudio, o registro SQLite e a verificação ffprobe. Não adiciona LLM, geração de texto
+nem API paga; D-021 segue válido.
+
+- Exposição por MCP stdio escrito à mão (JSON-RPC, sem SDK): evita nova dependência no build
+  congelado.
+- Composição headless em `bootstrap/music_ai.py`: sem Qt além de `QtCore`, sem lock de instância,
+  com o mesmo banco da aplicação.
+- Destino padrão fixo (`~/Music/NoxFlow`). O `destination` do GUI não o altera e nenhuma
+  ferramenta aceita outro destino; muda só por alteração explícita a pedido do usuário.
+- Busca por `ytsearchN:` com ranking determinístico em `domain/music.py` e motivos expostos.
+- Cancelamento e trava por música são por chamada, não por instância.
+
+Consequências: histórico do GUI não abre mídias fora do seu destino (D-036); ver
+`docs/modulo_ia.md`.

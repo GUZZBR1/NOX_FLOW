@@ -237,8 +237,6 @@ class MediaService:
         on_progress: Callable[[DownloadProgress], None] | None = None,
     ) -> MediaResult:
         cancelled = self._cancellation_check(is_cancelled)
-        known = tuple(formats or self.discover_formats(metadata.video_id))
-        audio = self._planner.best_audio(known)
         key = _mp3_key(metadata.video_id, profile)
         expectation = MediaExpectation(
             MediaKind.MP3,
@@ -250,9 +248,13 @@ class MediaService:
             # cover remains a usable duplicate of the requested bitrate.
             expect_thumbnail=False,
         )
+        # Check the registry before asking yt-dlp for formats: a song already
+        # verified at this bitrate must not cost a metadata call.
         duplicate = self._duplicate(metadata, key, expectation)
         if duplicate is not None:
             return duplicate
+        known = tuple(formats or self.discover_formats(metadata.video_id))
+        audio = self._planner.best_audio(known)
         estimated_source = audio.effective_size_bytes or 0
         estimated_output = (
             int((metadata.duration_seconds or 0) * int(profile.bitrate) * 125)

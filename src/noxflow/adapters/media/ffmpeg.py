@@ -39,6 +39,10 @@ _BITRATE_TOLERANCE_RATIO = 0.20
 _TERMINATE_GRACE_SECONDS = 2.0
 
 
+_VERSION_LOCK = threading.Lock()
+_VERSION_CACHE: dict[tuple[str, str], str] = {}
+
+
 class FFmpegMediaProcessor:
     """Processes only staging paths; publication remains a filesystem responsibility."""
 
@@ -171,6 +175,11 @@ class FFmpegMediaProcessor:
         return Path(location) if location is not None else None
 
     def _tool_version(self, path: Path, name: str, code: MediaErrorCode) -> str:
+        key = (str(path), name)
+        with _VERSION_LOCK:
+            cached = _VERSION_CACHE.get(key)
+        if cached is not None:
+            return cached
         stdout = self._run(
             [str(path), "-version"],
             timeout=_VERSION_TIMEOUT_SECONDS,
@@ -185,6 +194,8 @@ class FFmpegMediaProcessor:
                 f"A instalação de {name} respondeu de forma incompatível.",
                 technical_detail="saída de versão não reconhecida",
             )
+        with _VERSION_LOCK:
+            _VERSION_CACHE[key] = version
         return version
 
     def _process_mp3(self, ffmpeg_path: Path, request: MediaProcessingRequest) -> ProcessingResult:

@@ -17,6 +17,8 @@ M4 continuam sem depender deles.
 - `noxflow-diagnose`: diagnóstico JSON não visual;
 - `noxflow-migrate`: aplicação explícita das migrações;
 - `noxflow-probe`: prova M0 preservada, fora dos fluxos M1–M4.
+- `noxflow-ai`: módulo de música para agentes de IA (servidor MCP por stdio e comandos JSON);
+  ver [módulo de IA](modulo_ia.md).
 
 As entradas `noxflow`, `noxflow-diagnose` e `noxflow-migrate` pertencem a `console_scripts`;
 `noxflow-gui` pertence a `gui_scripts`. Imports não executam migrações, subprocessos nem criação de

@@ -10,6 +10,8 @@ import signal
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -22,6 +24,7 @@ from noxflow.adapters.media.owned_subprocess import (
     spawn_owned_process,
 )
 from noxflow.adapters.media.ytdlp_command import ytdlp_command
+from noxflow.adapters.media.ytdlp_payload_cache import YtDlpPayloadCache
 from noxflow.domain.errors import ValidationError
 from noxflow.domain.media import MediaError, MediaErrorCode, MediaFormat, VideoOutputPlan
 from noxflow.domain.sanitization import sanitize_technical_text
@@ -48,12 +51,17 @@ class YtDlpMediaDownloader:
     """Expose only normalized formats and exact, unprocessed staging files."""
 
     def __init__(
-        self, *, timeout_seconds: float = 3600.0, socket_timeout_seconds: int = 30
+        self,
+        *,
+        timeout_seconds: float = 3600.0,
+        socket_timeout_seconds: int = 30,
+        payload_cache: YtDlpPayloadCache | None = None,
     ) -> None:
         if timeout_seconds <= 0 or socket_timeout_seconds <= 0:
             raise ValueError("timeouts devem ser positivos")
         self.timeout_seconds = timeout_seconds
         self.socket_timeout_seconds = socket_timeout_seconds
+        self._payload_cache = payload_cache
         self._process: subprocess.Popen[bytes] | None = None
         self._cancelled = threading.Event()
         self._lock = threading.Lock()
@@ -81,17 +89,20 @@ class YtDlpMediaDownloader:
 
     def discover_formats(self, video_id: str) -> tuple[MediaFormat, ...]:
         _validate_video_id(video_id)
-        stdout = self._run(
-            [*_base_args(self.socket_timeout_seconds), "--dump-single-json", _video_url(video_id)],
-            max_stdout=MAX_METADATA_BYTES,
+        # The URL path already fetched this video's metadata moments ago; reuse it when available.
+        payload: object = (
+            self._payload_cache.take(video_id) if self._payload_cache is not None else None
         )
-        try:
-            payload = json.loads(stdout.decode("utf-8"), parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-            raise MediaError(
-                MediaErrorCode.DOWNLOAD_FAILED,
-                "O yt-dlp retornou uma lista de formatos inválida.",
-            ) from exc
+        if payload is None:
+            stdout = self._run(
+                [
+                    *_base_args(self.socket_timeout_seconds),
+                    "--dump-single-json",
+                    _video_url(video_id),
+                ],
+                max_stdout=MAX_METADATA_BYTES,
+            )
+            payload = _decode_metadata(stdout)
         if not isinstance(payload, dict) or payload.get("id") != video_id:
             raise MediaError(
                 MediaErrorCode.DOWNLOAD_FAILED,
@@ -192,33 +203,23 @@ class YtDlpMediaDownloader:
                 MediaErrorCode.DESTINATION_UNAVAILABLE,
                 "O staging já contém miniatura para este vídeo.",
             )
-        self._run(
-            [
-                *_base_args(self.socket_timeout_seconds),
-                "--write-thumbnail",
-                "--output",
-                str(staging / "%(id)s.thumb.%(ext)s"),
-                "--no-overwrites",
-                _video_url(video_id),
-            ],
-            max_stdout=MAX_DOWNLOAD_OUTPUT_BYTES,
-            is_cancelled=is_cancelled,
+        for template in _THUMBNAIL_URLS:
+            if is_cancelled() or self._cancelled.is_set():
+                raise MediaError(MediaErrorCode.CANCELLED, "Operação cancelada.")
+            try:
+                data = _fetch_thumbnail(template.format(video_id=video_id))
+            except OSError:
+                continue
+            if data is None or not data.startswith(_JPEG_MAGIC):
+                continue
+            target = staging / f"{video_id}.thumb.jpg"
+            with target.open("xb") as handle:
+                handle.write(data)
+            return target.resolve(strict=True)
+        raise MediaError(
+            MediaErrorCode.THUMBNAIL_FAILED,
+            "Não foi possível obter a miniatura deste vídeo.",
         )
-        candidates = [
-            path.resolve(strict=True)
-            for path in staging.glob(f"{video_id}.thumb.*")
-            if path.is_file()
-            and not path.is_symlink()
-            and path.suffix.casefold() in {".jpg", ".jpeg", ".png", ".webp"}
-        ]
-        if len(candidates) != 1 or candidates[0].parent != staging:
-            raise MediaError(
-                MediaErrorCode.THUMBNAIL_FAILED,
-                "Não foi possível obter a miniatura deste vídeo.",
-            )
-        if candidates[0].stat().st_size <= 0:
-            raise MediaError(MediaErrorCode.THUMBNAIL_FAILED, "A miniatura obtida está vazia.")
-        return candidates[0]
 
     def _download_exact_formats(
         self,
@@ -407,6 +408,41 @@ def _base_args(socket_timeout_seconds: int, *, skip_download: bool = True) -> li
     if skip_download:
         args.append("--skip-download")
     return args
+
+
+_THUMBNAIL_URLS = (
+    "https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg",
+    "https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+)
+_THUMBNAIL_TIMEOUT_SECONDS = 15.0
+_MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
+_JPEG_MAGIC = b"\xff\xd8\xff"
+
+
+def _fetch_thumbnail(url: str) -> bytes | None:
+    """Return the image bytes, or ``None`` when the CDN has no such thumbnail (404/too large)."""
+
+    request = urllib.request.Request(url, headers={"User-Agent": "NoxFlow"})
+    try:
+        with urllib.request.urlopen(request, timeout=_THUMBNAIL_TIMEOUT_SECONDS) as response:
+            data: bytes = response.read(_MAX_THUMBNAIL_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    if len(data) > _MAX_THUMBNAIL_BYTES:
+        return None
+    return data
+
+
+def _decode_metadata(stdout: bytes) -> object:
+    try:
+        return json.loads(stdout.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise MediaError(
+            MediaErrorCode.DOWNLOAD_FAILED,
+            "O yt-dlp retornou uma lista de formatos inválida.",
+        ) from exc
 
 
 def _normalize_format(raw: object) -> MediaFormat | None:

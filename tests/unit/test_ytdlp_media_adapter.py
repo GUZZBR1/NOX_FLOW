@@ -137,23 +137,63 @@ def test_audio_download_never_requests_a_video_format(
     assert captured[captured.index("--format") + 1] == "251"
 
 
-def test_thumbnail_is_downloaded_only_when_explicitly_requested(
+JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
+
+
+def test_thumbnail_is_fetched_over_http_without_starting_yt_dlp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import noxflow.adapters.media.ytdlp_media as module
+
     downloader = YtDlpMediaDownloader()
-    captured: list[str] = []
+    urls: list[str] = []
 
-    def fake_run(args: list[str], **kwargs: object) -> bytes:
-        captured.extend(args)
-        (tmp_path / f"{VIDEO_ID}.thumb.jpg").write_bytes(b"jpeg")
-        return b""
+    def fake_fetch(url: str) -> bytes | None:
+        urls.append(url)
+        return JPEG
 
-    monkeypatch.setattr(downloader, "_run", fake_run)
+    monkeypatch.setattr(module, "_fetch_thumbnail", fake_fetch)
+    monkeypatch.setattr(
+        downloader, "_run", lambda *a, **k: pytest.fail("yt-dlp não deve ser chamado")
+    )
 
-    downloader.download_thumbnail(VIDEO_ID, tmp_path, is_cancelled=lambda: False)
+    path = downloader.download_thumbnail(VIDEO_ID, tmp_path, is_cancelled=lambda: False)
 
-    assert "--write-thumbnail" in captured
-    assert "--format" not in captured
+    assert path.name == f"{VIDEO_ID}.thumb.jpg"
+    assert path.read_bytes() == JPEG
+    assert urls == [f"https://i.ytimg.com/vi/{VIDEO_ID}/maxresdefault.jpg"]
+
+
+def test_thumbnail_falls_back_to_hq_when_maxres_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import noxflow.adapters.media.ytdlp_media as module
+
+    downloader = YtDlpMediaDownloader()
+    urls: list[str] = []
+
+    def fake_fetch(url: str) -> bytes | None:
+        urls.append(url)
+        return None if "maxres" in url else JPEG
+
+    monkeypatch.setattr(module, "_fetch_thumbnail", fake_fetch)
+    path = downloader.download_thumbnail(VIDEO_ID, tmp_path, is_cancelled=lambda: False)
+
+    assert urls[-1].endswith("/hqdefault.jpg")
+    assert path.read_bytes() == JPEG
+
+
+def test_thumbnail_rejects_non_jpeg_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import noxflow.adapters.media.ytdlp_media as module
+
+    downloader = YtDlpMediaDownloader()
+    monkeypatch.setattr(module, "_fetch_thumbnail", lambda url: b"<html>erro</html>")
+
+    with pytest.raises(MediaError) as raised:
+        downloader.download_thumbnail(VIDEO_ID, tmp_path, is_cancelled=lambda: False)
+    assert raised.value.code is MediaErrorCode.THUMBNAIL_FAILED
 
 
 def test_cancelled_operation_does_not_start_subprocess(

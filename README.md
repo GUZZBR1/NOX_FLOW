@@ -74,6 +74,23 @@ Consulte [fila de downloads](docs/fila_downloads.md), [vídeo e MP3](docs/video_
 [desenvolvimento](docs/desenvolvimento.md) e o [relatório M6](docs/etapa_6_relatorio.md).
 Consulte também o [contrato de design](DESIGN.md) e o [relatório M7](docs/etapa_7_relatorio.md).
 
+## Baixar músicas com um comando
+
+```bash
+scripts/baixar.sh "https://www.youtube.com/watch?v=VIDEO_ID"                # um vídeo
+scripts/baixar.sh "https://www.youtube.com/playlist?list=LISTA" "I:\\Músicas Mario"   # playlist + exporta
+```
+
+Baixa em MP3 192 kbps, pula o que já está no destino e não sobrescreve nada. Opções:
+`--limite N`, `--workers N`, `--bitrate N`. Detalhes em [módulo de IA](docs/modulo_ia.md).
+
+## Módulo de IA
+
+O `noxflow-ai` deixa agentes de IA pedirem uma música pelo nome. O módulo busca, escolhe o
+melhor candidato, baixa só o áudio e entrega um MP3 verificado em `~/Music/NoxFlow`. Ele expõe
+`search_song` e `download_song` por MCP (`noxflow-ai serve`) e comandos JSON equivalentes. Veja
+[módulo de IA](docs/modulo_ia.md).
+
 ## Release Candidate para Windows
 
 A documentação local da M8 descreve o RC `1.0.0rc1`, ainda não publicado. Consulte o

@@ -16,6 +16,7 @@ from noxflow.adapters.media.owned_subprocess import (
     spawn_owned_process,
 )
 from noxflow.adapters.media.ytdlp_command import ytdlp_command
+from noxflow.adapters.media.ytdlp_payload_cache import YtDlpPayloadCache
 from noxflow.domain.errors import ValidationError
 from noxflow.domain.sanitization import sanitize_technical_text
 from noxflow.domain.video import (
@@ -33,8 +34,14 @@ _FORCE_KILL_SIGNAL = int(getattr(signal, "SIGKILL", 9))
 
 
 class YtDlpVideoAnalyzer:
-    def __init__(self, *, timeout_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float = 60.0,
+        payload_cache: YtDlpPayloadCache | None = None,
+    ) -> None:
         self.timeout_seconds = timeout_seconds
+        self._payload_cache = payload_cache
         self._process: subprocess.Popen[bytes] | None = None
         self._cancelled = threading.Event()
         self._lock = threading.Lock()
@@ -134,6 +141,8 @@ class YtDlpVideoAnalyzer:
             metadata = _metadata(payload, url)
         except (OverflowError, ValidationError) as exc:
             raise _invalid_response(str(exc)) from exc
+        if self._payload_cache is not None:
+            self._payload_cache.put(url.video_id, payload)
         if self._cancelled.is_set():
             raise VideoAnalysisError(
                 VideoAnalysisErrorCode.CANCELLED,

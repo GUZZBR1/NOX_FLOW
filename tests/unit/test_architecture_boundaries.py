@@ -31,6 +31,15 @@ FORBIDDEN = {
         "noxflow.presentation",
     ),
     "presentation": ("sqlalchemy", "alembic", "yt_dlp", "noxflow.adapters"),
+    "ai": (
+        "PySide6",
+        "sqlalchemy",
+        "alembic",
+        "yt_dlp",
+        "noxflow.adapters",
+        "noxflow.presentation",
+        "noxflow.bootstrap",
+    ),
 }
 
 

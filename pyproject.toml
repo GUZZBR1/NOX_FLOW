@@ -30,6 +30,7 @@ noxflow = "noxflow.bootstrap.gui:main"
 noxflow-diagnose = "noxflow.bootstrap.diagnostic_cli:main"
 noxflow-migrate = "noxflow.bootstrap.migrate_cli:main"
 noxflow-probe = "noxflow_probe.cli:main"
+noxflow-ai = "noxflow.bootstrap.ai_cli:main"
 
 [project.gui-scripts]
 noxflow-gui = "noxflow.bootstrap.gui:main"
